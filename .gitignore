@@ -1,1 +1,36 @@
+# Rust build artifacts
 /target
+debug/
+target/
+**/*.rs.bk
+*.pdb
+
+# Cargo lock file - uncomment if you prefer not to commit it
+# Cargo.lock
+
+# IDE files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Log files
+*.log
+
+# Environment files
+.env
+.env.local
+
+# Temporary files
+*.tmp
+*.temp
