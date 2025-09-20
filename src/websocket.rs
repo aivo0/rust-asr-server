@@ -14,6 +14,7 @@ pub enum ClientMessage {
     Start {
         sample_rate: Option<u32>,
         format: Option<String>,
+        language: Option<String>,
     },
     #[serde(rename = "audio")]
     Audio {
@@ -31,6 +32,8 @@ pub enum ServerMessage {
     #[serde(rename = "ready")]
     Ready {
         session_id: String,
+        language: String,
+        available_languages: Vec<String>,
     },
     #[serde(rename = "transcript")]
     Transcript {
@@ -156,18 +159,28 @@ async fn handle_text_message(
         .map_err(|e| anyhow::anyhow!("Invalid JSON message: {}", e))?;
 
     match client_msg {
-        ClientMessage::Start { sample_rate: _, format: _ } => {
+        ClientMessage::Start { sample_rate: _, format: _, language } => {
             if session_id.is_some() {
                 warn!("Session already active, ignoring start request");
                 return Ok(());
             }
 
-            let (sid, rx) = asr_service.create_session().await?;
+            let selected_language = language.as_deref().unwrap_or(asr_service.get_default_language());
+
+            // Validate language is available
+            if !asr_service.is_language_supported(selected_language) {
+                return Err(anyhow::anyhow!("Language '{}' is not supported. Available languages: {:?}",
+                    selected_language, asr_service.get_available_languages()));
+            }
+
+            let (sid, rx) = asr_service.create_session_with_language(selected_language).await?;
             *session_id = Some(sid);
             *result_receiver = Some(rx);
 
             let ready_msg = ServerMessage::Ready {
                 session_id: sid.to_string(),
+                language: selected_language.to_string(),
+                available_languages: asr_service.get_available_languages(),
             };
 
             send_message(sender, &ready_msg).await?;

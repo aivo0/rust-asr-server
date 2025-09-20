@@ -12,9 +12,18 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AsrConfig {
+pub struct LanguageModel {
     pub model_path: PathBuf,
     pub tokens_path: Option<PathBuf>,
+    pub bpe_path: Option<PathBuf>,
+    pub name: String,
+    pub language_code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AsrConfig {
+    pub default_language: String,
+    pub models: std::collections::HashMap<String, LanguageModel>,
     pub provider: String,
     pub num_threads: usize,
     pub sample_rate: u32,
@@ -52,8 +61,25 @@ impl Default for Config {
         Self {
             bind_address: "127.0.0.1:8081".parse().unwrap(),
             asr: AsrConfig {
-                model_path: PathBuf::from("./models/streaming-zipformer-large.et-en/encoder.onnx"),
-                tokens_path: Some(PathBuf::from("./models/streaming-zipformer-large.et-en/tokens.txt")),
+                default_language: "en".to_string(),
+                models: {
+                    let mut models = std::collections::HashMap::new();
+                    models.insert("et".to_string(), LanguageModel {
+                        model_path: PathBuf::from("./models/streaming-zipformer-large.et-en/encoder.onnx"),
+                        tokens_path: Some(PathBuf::from("./models/streaming-zipformer-large.et-en/tokens.txt")),
+                        bpe_path: None,
+                        name: "Estonian/English Zipformer".to_string(),
+                        language_code: "et".to_string(),
+                    });
+                    models.insert("en".to_string(), LanguageModel {
+                        model_path: PathBuf::from("./models/streaming-zipformer-en-2023-06-26/encoder-epoch-99-avg-1-chunk-16-left-128.onnx"),
+                        tokens_path: Some(PathBuf::from("./models/streaming-zipformer-en-2023-06-26/tokens.txt")),
+                        bpe_path: Some(PathBuf::from("./models/streaming-zipformer-en-2023-06-26/bpe.model")),
+                        name: "English Zipformer".to_string(),
+                        language_code: "en".to_string(),
+                    });
+                    models
+                },
                 provider: "cpu".to_string(),
                 num_threads: 4,
                 sample_rate: 16000,

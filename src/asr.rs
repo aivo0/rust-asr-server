@@ -1,4 +1,4 @@
-use crate::config::{Config, AsrConfig};
+use crate::config::{Config, AsrConfig, LanguageModel};
 use crate::vad::{VadService, VadResult};
 use anyhow::{Context, Result};
 use sherpa_rs::sherpa_rs_sys;
@@ -63,6 +63,7 @@ pub struct AsrSession {
     pub result_sender: mpsc::UnboundedSender<AsrResult>,
     pub accumulated_samples: Vec<f32>,
     pub stream: Option<OnlineStream>,
+    pub language: String,
 }
 
 #[derive(Debug, Clone)]
@@ -87,11 +88,11 @@ impl AsrService {
         self.recognizer_pool[recognizer_index].clone()
     }
 
-    fn try_create_online_recognizer(config: &AsrConfig) -> Result<OnlineRecognizer> {
-        let encoder = cstring_from_str(&config.model_path.to_string_lossy().replace("encoder.onnx", "encoder.onnx"));
-        let decoder = cstring_from_str(&config.model_path.to_string_lossy().replace("encoder.onnx", "decoder.onnx"));
-        let joiner = cstring_from_str(&config.model_path.to_string_lossy().replace("encoder.onnx", "joiner.onnx"));
-        let tokens = cstring_from_str(&config.tokens_path.as_ref()
+    fn try_create_online_recognizer(config: &AsrConfig, model: &LanguageModel) -> Result<OnlineRecognizer> {
+        let encoder = cstring_from_str(&model.model_path.to_string_lossy());
+        let decoder = cstring_from_str(&model.model_path.to_string_lossy().replace("encoder", "decoder"));
+        let joiner = cstring_from_str(&model.model_path.to_string_lossy().replace("encoder", "joiner"));
+        let tokens = cstring_from_str(&model.tokens_path.as_ref()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default());
         let provider = cstring_from_str(&config.provider);
@@ -167,10 +168,14 @@ impl AsrService {
         let num_recognizers = config.processing.processing_threads;
         let mut recognizer_pool = Vec::with_capacity(num_recognizers);
 
+        // Create recognizers using the default language model
+        let default_model = config.asr.models.get(&config.asr.default_language)
+            .ok_or_else(|| anyhow::anyhow!("Default language model '{}' not found", config.asr.default_language))?;
+
         for i in 0..num_recognizers {
-            let recognizer = match Self::try_create_online_recognizer(&config.asr) {
+            let recognizer = match Self::try_create_online_recognizer(&config.asr, default_model) {
                 Ok(rec) => {
-                    info!("Created recognizer {} of {}", i + 1, num_recognizers);
+                    info!("Created recognizer {} of {} for language '{}'", i + 1, num_recognizers, config.asr.default_language);
                     Some(rec)
                 }
                 Err(e) => {
@@ -195,6 +200,10 @@ impl AsrService {
     }
 
     pub async fn create_session(&self) -> Result<(Uuid, mpsc::UnboundedReceiver<AsrResult>)> {
+        self.create_session_with_language(&self.config.default_language).await
+    }
+
+    pub async fn create_session_with_language(&self, language: &str) -> Result<(Uuid, mpsc::UnboundedReceiver<AsrResult>)> {
         let session_id = Uuid::new_v4();
         let (result_sender, result_receiver) = mpsc::unbounded_channel();
 
@@ -227,6 +236,7 @@ impl AsrService {
             result_sender,
             accumulated_samples: Vec::new(),
             stream,
+            language: language.to_string(),
         };
 
         // Create VAD session
@@ -438,15 +448,44 @@ impl AsrService {
         Ok(())
     }
 
+    pub fn get_available_languages(&self) -> Vec<String> {
+        self.config.get_available_languages()
+    }
+
+    pub fn get_default_language(&self) -> &str {
+        &self.config.default_language
+    }
+
+    pub fn is_language_supported(&self, language: &str) -> bool {
+        self.config.models.contains_key(language)
+    }
+
 
 }
 
 impl AsrConfig {
     fn validate_model_path(&self) -> Result<()> {
-        if !self.model_path.exists() {
-            anyhow::bail!("ASR model path does not exist: {:?}", self.model_path);
+        // Validate all configured language models
+        for (lang, model) in &self.models {
+            if !model.model_path.exists() {
+                anyhow::bail!("ASR model path for language '{}' does not exist: {:?}", lang, model.model_path);
+            }
         }
+
+        // Validate default language exists
+        if !self.models.contains_key(&self.default_language) {
+            anyhow::bail!("Default language '{}' not found in models configuration", self.default_language);
+        }
+
         Ok(())
+    }
+
+    pub fn get_available_languages(&self) -> Vec<String> {
+        self.models.keys().cloned().collect()
+    }
+
+    pub fn get_model(&self, language: &str) -> Option<&LanguageModel> {
+        self.models.get(language)
     }
 }
 

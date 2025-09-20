@@ -1,0 +1,3 @@
+[submodule "models/streaming-zipformer-en-2023-06-26"]
+	path = models/streaming-zipformer-en-2023-06-26
+	url = https://huggingface.co/csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26
