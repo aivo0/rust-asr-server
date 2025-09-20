@@ -13,6 +13,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 mod config;
 mod asr;
 mod websocket;
+mod vad;
 
 use config::Config;
 use websocket::handle_websocket;

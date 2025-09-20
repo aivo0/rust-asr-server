@@ -8,6 +8,7 @@ pub struct Config {
     pub asr: AsrConfig,
     pub audio: AudioConfig,
     pub processing: ProcessingConfig,
+    pub vad: VadConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +35,18 @@ pub struct ProcessingConfig {
     pub session_timeout_seconds: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VadConfig {
+    pub enabled: bool,
+    pub model_path: PathBuf,
+    pub threshold: f32,
+    pub min_silence_duration: f32,
+    pub min_speech_duration: f32,
+    pub max_speech_duration: f32,
+    pub window_size: i32,
+    pub buffer_size_seconds: f32,
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -56,10 +69,21 @@ impl Default for Config {
                 processing_threads: 4,
                 session_timeout_seconds: 300,
             },
+            vad: VadConfig {
+                enabled: true,
+                model_path: PathBuf::from("./models/silero_vad.onnx"),
+                threshold: 0.2,
+                min_silence_duration: 0.5,
+                min_speech_duration: 0.5,
+                max_speech_duration: 20.0,
+                window_size: 512,
+                buffer_size_seconds: 30.0,
+            },
         }
     }
 }
 
+#[allow(dead_code)]
 impl Config {
     pub fn load() -> anyhow::Result<Self> {
         let config_path = std::env::var("ASR_CONFIG")
@@ -77,29 +101,4 @@ impl Config {
         }
     }
 
-    pub fn save(&self, path: &str) -> anyhow::Result<()> {
-        let content = toml::to_string_pretty(self)?;
-        std::fs::write(path, content)?;
-        Ok(())
-    }
-
-    pub fn validate(&self) -> anyhow::Result<()> {
-        if !self.asr.model_path.exists() {
-            anyhow::bail!("ASR model path does not exist: {:?}", self.asr.model_path);
-        }
-
-        if self.processing.processing_threads == 0 {
-            anyhow::bail!("Processing threads must be greater than 0");
-        }
-
-        if self.processing.max_concurrent_sessions == 0 {
-            anyhow::bail!("Max concurrent sessions must be greater than 0");
-        }
-
-        if self.asr.sample_rate == 0 {
-            anyhow::bail!("Sample rate must be greater than 0");
-        }
-
-        Ok(())
-    }
 }

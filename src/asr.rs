@@ -1,10 +1,12 @@
 use crate::config::{Config, AsrConfig};
+use crate::vad::{VadService, VadResult};
 use anyhow::{Context, Result};
 use sherpa_rs::sherpa_rs_sys;
 use std::sync::Arc;
 use std::ffi::CString;
 use std::mem;
-use tokio::sync::{mpsc, Mutex, RwLock};
+use tokio::sync::{mpsc, RwLock};
+use std::sync::Mutex;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 use std::collections::HashMap;
@@ -16,9 +18,10 @@ fn cstring_from_str(s: &str) -> CString {
 #[derive(Clone)]
 pub struct AsrService {
     config: Arc<AsrConfig>,
-    processing_pool: Arc<tokio::sync::RwLock<rayon::ThreadPool>>,
     active_sessions: Arc<RwLock<HashMap<Uuid, AsrSession>>>,
-    shared_recognizer: Arc<Mutex<Option<OnlineRecognizer>>>,
+    recognizer_pool: Arc<Vec<Arc<Mutex<Option<OnlineRecognizer>>>>>,
+    _processing_pool: Arc<rayon::ThreadPool>,
+    vad_service: VadService,
 }
 
 pub struct OnlineRecognizer {
@@ -56,8 +59,6 @@ impl Drop for OnlineStream {
 }
 
 pub struct AsrSession {
-    pub id: Uuid,
-    pub audio_buffer: Vec<f32>,
     pub last_activity: std::time::Instant,
     pub result_sender: mpsc::UnboundedSender<AsrResult>,
     pub accumulated_samples: Vec<f32>,
@@ -70,8 +71,6 @@ pub struct AsrResult {
     pub text: String,
     pub is_final: bool,
     pub confidence: Option<f32>,
-    pub start_time: Option<f64>,
-    pub end_time: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -81,6 +80,13 @@ pub struct AudioChunk {
 }
 
 impl AsrService {
+    fn get_recognizer_for_session(&self, session_id: Uuid) -> Arc<Mutex<Option<OnlineRecognizer>>> {
+        // Use session_id hash to consistently map sessions to recognizers
+        let session_hash = session_id.as_u128() as usize;
+        let recognizer_index = session_hash % self.recognizer_pool.len();
+        self.recognizer_pool[recognizer_index].clone()
+    }
+
     fn try_create_online_recognizer(config: &AsrConfig) -> Result<OnlineRecognizer> {
         let encoder = cstring_from_str(&config.model_path.to_string_lossy().replace("encoder.onnx", "encoder.onnx"));
         let decoder = cstring_from_str(&config.model_path.to_string_lossy().replace("encoder.onnx", "decoder.onnx"));
@@ -147,29 +153,44 @@ impl AsrService {
 
         info!("Initializing ASR service with sherpa-onnx");
 
+        // Initialize VAD service
+        let vad_service = VadService::new(&config.vad)
+            .context("Failed to initialize VAD service")?;
+
         let processing_pool = rayon::ThreadPoolBuilder::new()
             .num_threads(config.processing.processing_threads)
             .thread_name(|i| format!("asr-worker-{}", i))
             .build()
             .context("Failed to create processing thread pool")?;
 
-        // Try to initialize the shared online recognizer, but don't fail if it doesn't work
-        let recognizer = match Self::try_create_online_recognizer(&config.asr) {
-            Ok(rec) => Some(rec),
-            Err(e) => {
-                warn!("Failed to create online recognizer: {}. Server will run without ASR functionality.", e);
-                None
-            }
-        };
+        // Create a pool of recognizers (one per processing thread)
+        let num_recognizers = config.processing.processing_threads;
+        let mut recognizer_pool = Vec::with_capacity(num_recognizers);
+
+        for i in 0..num_recognizers {
+            let recognizer = match Self::try_create_online_recognizer(&config.asr) {
+                Ok(rec) => {
+                    info!("Created recognizer {} of {}", i + 1, num_recognizers);
+                    Some(rec)
+                }
+                Err(e) => {
+                    warn!("Failed to create recognizer {}: {}. This worker will be disabled.", i + 1, e);
+                    None
+                }
+            };
+            recognizer_pool.push(Arc::new(Mutex::new(recognizer)));
+        }
 
         let service = Self {
             config: Arc::new(config.asr.clone()),
-            processing_pool: Arc::new(RwLock::new(processing_pool)),
             active_sessions: Arc::new(RwLock::new(HashMap::new())),
-            shared_recognizer: Arc::new(Mutex::new(recognizer)),
+            recognizer_pool: Arc::new(recognizer_pool),
+            _processing_pool: Arc::new(processing_pool),
+            vad_service,
         };
 
-        info!("ASR service initialized successfully");
+        info!("ASR service initialized with {} recognizers and {} processing threads",
+               num_recognizers, config.processing.processing_threads);
         Ok(service)
     }
 
@@ -177,15 +198,16 @@ impl AsrService {
         let session_id = Uuid::new_v4();
         let (result_sender, result_receiver) = mpsc::unbounded_channel();
 
-        // Create persistent stream if recognizer is available
+        // Create persistent stream using assigned recognizer from pool
+        let assigned_recognizer = self.get_recognizer_for_session(session_id);
         let stream = {
-            let recognizer_guard = self.shared_recognizer.lock().await;
+            let recognizer_guard = assigned_recognizer.lock().unwrap();
             match recognizer_guard.as_ref() {
                 Some(recognizer) => {
                     unsafe {
                         let stream_ptr = sherpa_rs_sys::SherpaOnnxCreateOnlineStream(recognizer.recognizer);
                         if !stream_ptr.is_null() {
-                            info!("Created persistent stream for session: {}", session_id);
+                            info!("Created persistent stream for session: {} using recognizer pool", session_id);
                             Some(OnlineStream { stream: stream_ptr as *mut _ })
                         } else {
                             warn!("Failed to create stream for session: {}", session_id);
@@ -194,20 +216,23 @@ impl AsrService {
                     }
                 }
                 None => {
-                    info!("No recognizer available - session will run without ASR");
+                    info!("No recognizer available in pool - session will run without ASR");
                     None
                 }
             }
         };
 
         let session = AsrSession {
-            id: session_id,
-            audio_buffer: Vec::new(),
             last_activity: std::time::Instant::now(),
             result_sender,
             accumulated_samples: Vec::new(),
             stream,
         };
+
+        // Create VAD session
+        if let Err(e) = self.vad_service.create_session(session_id) {
+            warn!("Failed to create VAD session for {}: {}", session_id, e);
+        }
 
         self.active_sessions.write().await.insert(session_id, session);
 
@@ -235,31 +260,46 @@ impl AsrService {
         // Check if we have a persistent stream
         match &session.stream {
             Some(_) => {
-                // Process immediately with each chunk like the working implementation
-                let samples = audio_chunk.data.clone();
-                let result_sender = session.result_sender.clone();
-                let recognizer = self.shared_recognizer.clone();
-                let active_sessions = self.active_sessions.clone();
+                // Run VAD on audio first
+                let vad_result = match self.vad_service.process_audio(session_id, audio_chunk.data.clone()) {
+                    Ok(result) => result,
+                    Err(e) => {
+                        warn!("VAD processing failed for session {}: {}", session_id, e);
+                        // If VAD fails, fall back to processing all audio
+                        VadResult {
+                            has_speech: true,
+                            speech_segments: Vec::new(),
+                        }
+                    }
+                };
 
-                info!("Processing {} audio samples immediately for session {}",
-                      samples.len(), session_id);
+                // Only process with ASR if VAD detected speech or VAD is disabled
+                if vad_result.has_speech || !self.vad_service.is_enabled() {
+                    // Process immediately with each chunk using dedicated Rayon thread pool
+                    let samples = audio_chunk.data.clone();
+                    let result_sender = session.result_sender.clone();
+                    let assigned_recognizer = self.get_recognizer_for_session(session_id);
+                    let active_sessions = self.active_sessions.clone();
+                    let processing_pool = self._processing_pool.clone();
 
-                // Process audio in spawn_blocking with persistent stream access
-                tokio::spawn(async move {
-                    let result = tokio::task::spawn_blocking(move || {
-                        Self::process_audio_with_persistent_stream_safe(
+                    info!("VAD detected speech - Processing {} audio samples for session {} using Rayon pool",
+                          samples.len(), session_id);
+
+                    // Process audio using dedicated Rayon thread pool
+                    processing_pool.spawn(move || {
+                        if let Err(e) = Self::process_audio_with_persistent_stream_safe(
                             samples,
                             session_id,
                             result_sender,
-                            recognizer,
+                            assigned_recognizer,
                             active_sessions
-                        )
-                    }).await;
-
-                    if let Err(e) = result {
-                        error!("Error in spawn_blocking for session {}: {}", session_id, e);
-                    }
-                });
+                        ) {
+                            error!("Error in Rayon processing for session {}: {}", session_id, e);
+                        }
+                    });
+                } else {
+                    info!("VAD detected silence - Skipping ASR processing for session {}", session_id);
+                }
             }
             None => {
                 info!("No stream available for session {} - ASR disabled", session_id);
@@ -273,13 +313,13 @@ impl AsrService {
         samples: Vec<f32>,
         session_id: Uuid,
         result_sender: mpsc::UnboundedSender<AsrResult>,
-        recognizer: Arc<Mutex<Option<OnlineRecognizer>>>,
+        assigned_recognizer: Arc<Mutex<Option<OnlineRecognizer>>>,
         active_sessions: Arc<RwLock<HashMap<Uuid, AsrSession>>>,
     ) -> Result<()> {
         info!("process_audio_with_persistent_stream_safe called with {} samples for session {}",
               samples.len(), session_id);
 
-        let recognizer_guard = recognizer.blocking_lock();
+        let recognizer_guard = assigned_recognizer.lock().unwrap();
 
         let text = match recognizer_guard.as_ref() {
             Some(rec) => {
@@ -359,9 +399,7 @@ impl AsrService {
                 session_id,
                 text,
                 is_final: false,
-                confidence: Some(0.95),
-                start_time: None,
-                end_time: None,
+                confidence: None,
             };
 
             if let Err(e) = result_sender.send(result) {
@@ -384,8 +422,6 @@ impl AsrService {
                 text: "[Session Ended]".to_string(),
                 is_final: true,
                 confidence: None,
-                start_time: None,
-                end_time: None,
             };
 
             if let Err(e) = result_sender.send(final_result) {
@@ -394,29 +430,15 @@ impl AsrService {
         }
 
         sessions.remove(&session_id);
+
+        // Clean up VAD session
+        self.vad_service.remove_session(session_id);
+
         info!("Finalized and removed ASR session: {}", session_id);
         Ok(())
     }
 
 
-    pub async fn cleanup_inactive_sessions(&self, timeout_seconds: u64) {
-        let mut sessions = self.active_sessions.write().await;
-        let now = std::time::Instant::now();
-        let timeout = std::time::Duration::from_secs(timeout_seconds);
-
-        sessions.retain(|&session_id, session| {
-            if now.duration_since(session.last_activity) > timeout {
-                info!("Cleaning up inactive session: {}", session_id);
-                false
-            } else {
-                true
-            }
-        });
-    }
-
-    pub async fn get_active_session_count(&self) -> usize {
-        self.active_sessions.read().await.len()
-    }
 }
 
 impl AsrConfig {
