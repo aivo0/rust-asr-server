@@ -1,4 +1,4 @@
-use crate::config::{Config, AsrConfig, LanguageModel};
+use crate::config::{Config, AsrConfig, LanguageModel, ModelType};
 use crate::vad::{VadService, VadResult};
 use anyhow::{Context, Result};
 use sherpa_rs::sherpa_rs_sys;
@@ -89,64 +89,124 @@ impl AsrService {
     }
 
     fn try_create_online_recognizer(config: &AsrConfig, model: &LanguageModel) -> Result<OnlineRecognizer> {
-        let encoder = cstring_from_str(&model.model_path.to_string_lossy());
-        let decoder = cstring_from_str(&model.model_path.to_string_lossy().replace("encoder", "decoder"));
-        let joiner = cstring_from_str(&model.model_path.to_string_lossy().replace("encoder", "joiner"));
         let tokens = cstring_from_str(&model.tokens_path.as_ref()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default());
         let provider = cstring_from_str(&config.provider);
         let decoding_method = cstring_from_str("greedy_search");
 
-        let online_config = unsafe {
-            sherpa_rs_sys::SherpaOnnxOnlineRecognizerConfig {
-                feat_config: sherpa_rs_sys::SherpaOnnxFeatureConfig {
-                    sample_rate: config.sample_rate as i32,
-                    feature_dim: 80,
-                },
-                model_config: sherpa_rs_sys::SherpaOnnxOnlineModelConfig {
-                    transducer: sherpa_rs_sys::SherpaOnnxOnlineTransducerModelConfig {
-                        encoder: encoder.as_ptr(),
-                        decoder: decoder.as_ptr(),
-                        joiner: joiner.as_ptr(),
-                    },
-                    paraformer: mem::zeroed(),
-                    zipformer2_ctc: mem::zeroed(),
-                    tokens: tokens.as_ptr(),
-                    num_threads: (config.num_threads as i32).max(4),
-                    provider: provider.as_ptr(),
-                    debug: 0,
-                    model_type: std::ptr::null(),
-                    modeling_unit: std::ptr::null(),
-                    bpe_vocab: std::ptr::null(),
-                    tokens_buf: std::ptr::null(),
-                    tokens_buf_size: 0,
-                },
-                decoding_method: decoding_method.as_ptr(),
-                max_active_paths: 4,
-                enable_endpoint: 0,
-                rule1_min_trailing_silence: 1.2,
-                rule2_min_trailing_silence: 0.8,
-                rule3_min_utterance_length: 0.0,
-                hotwords_file: std::ptr::null(),
-                hotwords_score: 1.5,
-                ctc_fst_decoder_config: mem::zeroed(),
-                rule_fsts: std::ptr::null(),
-                rule_fars: std::ptr::null(),
-                blank_penalty: 0.0,
-                hotwords_buf: std::ptr::null(),
-                hotwords_buf_size: 0,
-                hr: mem::zeroed(),
+        // Determine sample rate (use model-specific rate or config default)
+        let sample_rate = model.sample_rate.unwrap_or(config.sample_rate) as i32;
+
+        match model.model_type {
+            ModelType::Transducer => {
+                let encoder = cstring_from_str(&model.model_path.to_string_lossy());
+                let decoder = cstring_from_str(&model.model_path.to_string_lossy().replace("encoder", "decoder"));
+                let joiner = cstring_from_str(&model.model_path.to_string_lossy().replace("encoder", "joiner"));
+
+                let online_config = unsafe {
+                    sherpa_rs_sys::SherpaOnnxOnlineRecognizerConfig {
+                        feat_config: sherpa_rs_sys::SherpaOnnxFeatureConfig {
+                            sample_rate: sample_rate,
+                            feature_dim: 80,
+                        },
+                        model_config: sherpa_rs_sys::SherpaOnnxOnlineModelConfig {
+                            transducer: sherpa_rs_sys::SherpaOnnxOnlineTransducerModelConfig {
+                                encoder: encoder.as_ptr(),
+                                decoder: decoder.as_ptr(),
+                                joiner: joiner.as_ptr(),
+                            },
+                            paraformer: mem::zeroed(),
+                            zipformer2_ctc: mem::zeroed(),
+                            tokens: tokens.as_ptr(),
+                            num_threads: (config.num_threads as i32).max(4),
+                            provider: provider.as_ptr(),
+                            debug: 0,
+                            model_type: std::ptr::null(),
+                            modeling_unit: std::ptr::null(),
+                            bpe_vocab: std::ptr::null(),
+                            tokens_buf: std::ptr::null(),
+                            tokens_buf_size: 0,
+                        },
+                        decoding_method: decoding_method.as_ptr(),
+                        max_active_paths: 4,
+                        enable_endpoint: 0,
+                        rule1_min_trailing_silence: 1.2,
+                        rule2_min_trailing_silence: 0.8,
+                        rule3_min_utterance_length: 0.0,
+                        hotwords_file: std::ptr::null(),
+                        hotwords_score: 1.5,
+                        ctc_fst_decoder_config: mem::zeroed(),
+                        rule_fsts: std::ptr::null(),
+                        rule_fars: std::ptr::null(),
+                        blank_penalty: 0.0,
+                        hotwords_buf: std::ptr::null(),
+                        hotwords_buf_size: 0,
+                        hr: mem::zeroed(),
+                    }
+                };
+
+                let recognizer = unsafe { sherpa_rs_sys::SherpaOnnxCreateOnlineRecognizer(&online_config) };
+
+                if recognizer.is_null() {
+                    anyhow::bail!("Failed to create online transducer recognizer");
+                }
+
+                Ok(OnlineRecognizer { recognizer })
             }
-        };
+            ModelType::Ctc => {
+                let model_path = cstring_from_str(&model.model_path.to_string_lossy());
 
-        let recognizer = unsafe { sherpa_rs_sys::SherpaOnnxCreateOnlineRecognizer(&online_config) };
+                let online_config = unsafe {
+                    sherpa_rs_sys::SherpaOnnxOnlineRecognizerConfig {
+                        feat_config: sherpa_rs_sys::SherpaOnnxFeatureConfig {
+                            sample_rate: sample_rate,
+                            feature_dim: 80,
+                        },
+                        model_config: sherpa_rs_sys::SherpaOnnxOnlineModelConfig {
+                            transducer: mem::zeroed(),
+                            paraformer: mem::zeroed(),
+                            zipformer2_ctc: sherpa_rs_sys::SherpaOnnxOnlineZipformer2CtcModelConfig {
+                                model: model_path.as_ptr(),
+                            },
+                            tokens: tokens.as_ptr(),
+                            num_threads: (config.num_threads as i32).max(4),
+                            provider: provider.as_ptr(),
+                            debug: 0,
+                            model_type: std::ptr::null(),
+                            modeling_unit: std::ptr::null(),
+                            bpe_vocab: std::ptr::null(),
+                            tokens_buf: std::ptr::null(),
+                            tokens_buf_size: 0,
+                        },
+                        decoding_method: decoding_method.as_ptr(),
+                        max_active_paths: 4,
+                        enable_endpoint: 0,
+                        rule1_min_trailing_silence: 1.2,
+                        rule2_min_trailing_silence: 0.8,
+                        rule3_min_utterance_length: 0.0,
+                        hotwords_file: std::ptr::null(),
+                        hotwords_score: 1.5,
+                        ctc_fst_decoder_config: mem::zeroed(),
+                        rule_fsts: std::ptr::null(),
+                        rule_fars: std::ptr::null(),
+                        blank_penalty: 0.0,
+                        hotwords_buf: std::ptr::null(),
+                        hotwords_buf_size: 0,
+                        hr: mem::zeroed(),
+                    }
+                };
 
-        if recognizer.is_null() {
-            anyhow::bail!("Failed to create online recognizer");
+                let recognizer = unsafe { sherpa_rs_sys::SherpaOnnxCreateOnlineRecognizer(&online_config) };
+
+                if recognizer.is_null() {
+                    anyhow::bail!("Failed to create online CTC recognizer");
+                }
+
+                Ok(OnlineRecognizer { recognizer })
+            }
         }
 
-        Ok(OnlineRecognizer { recognizer })
     }
 
     pub async fn new(config: &Config) -> Result<Self> {

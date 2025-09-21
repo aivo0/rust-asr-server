@@ -12,12 +12,20 @@ pub struct Config {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ModelType {
+    Transducer,
+    Ctc,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LanguageModel {
     pub model_path: PathBuf,
     pub tokens_path: Option<PathBuf>,
     pub bpe_path: Option<PathBuf>,
     pub name: String,
     pub language_code: String,
+    pub model_type: ModelType,
+    pub sample_rate: Option<u32>, // Some models may have different sample rates
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,6 +78,8 @@ impl Default for Config {
                         bpe_path: None,
                         name: "Estonian/English Zipformer".to_string(),
                         language_code: "et".to_string(),
+                        model_type: ModelType::Transducer,
+                        sample_rate: None,
                     });
                     models.insert("en".to_string(), LanguageModel {
                         model_path: PathBuf::from("./models/streaming-zipformer-en-2023-06-26/encoder-epoch-99-avg-1-chunk-16-left-128.onnx"),
@@ -77,6 +87,17 @@ impl Default for Config {
                         bpe_path: Some(PathBuf::from("./models/streaming-zipformer-en-2023-06-26/bpe.model")),
                         name: "English Zipformer".to_string(),
                         language_code: "en".to_string(),
+                        model_type: ModelType::Transducer,
+                        sample_rate: None,
+                    });
+                    models.insert("ru".to_string(), LanguageModel {
+                        model_path: PathBuf::from("./models/sherpa-onnx-streaming-t-one-russian-2025-09-08/model.onnx"),
+                        tokens_path: Some(PathBuf::from("./models/sherpa-onnx-streaming-t-one-russian-2025-09-08/tokens.txt")),
+                        bpe_path: None,
+                        name: "Russian T-One CTC".to_string(),
+                        language_code: "ru".to_string(),
+                        model_type: ModelType::Ctc,
+                        sample_rate: Some(8000), // Russian T-One model uses 8kHz
                     });
                     models
                 },
