@@ -10,10 +10,15 @@ use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use tracing::info;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-mod config;
-mod asr;
-mod websocket;
-mod vad;
+pub mod config;
+pub mod asr;
+pub mod websocket;
+pub mod vad;
+pub mod sherpa_ffi_extended;
+pub mod audio_utils;
+pub mod benchmark;
+pub mod pseudo_streaming;
+pub mod performance_analysis;
 
 use config::Config;
 use websocket::handle_websocket;

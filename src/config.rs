@@ -11,10 +11,12 @@ pub struct Config {
     pub vad: VadConfig,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum ModelType {
     Transducer,
     Ctc,
+    NemoCtc,
+    Whisper,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,6 +24,8 @@ pub struct LanguageModel {
     pub model_path: PathBuf,
     pub tokens_path: Option<PathBuf>,
     pub bpe_path: Option<PathBuf>,
+    pub encoder_path: Option<PathBuf>, // For Whisper models
+    pub decoder_path: Option<PathBuf>, // For Whisper models
     pub name: String,
     pub language_code: String,
     pub model_type: ModelType,
@@ -76,6 +80,8 @@ impl Default for Config {
                         model_path: PathBuf::from("./models/streaming-zipformer-large.et-en/encoder.onnx"),
                         tokens_path: Some(PathBuf::from("./models/streaming-zipformer-large.et-en/tokens.txt")),
                         bpe_path: None,
+                        encoder_path: None,
+                        decoder_path: None,
                         name: "Estonian/English Zipformer".to_string(),
                         language_code: "et".to_string(),
                         model_type: ModelType::Transducer,
@@ -85,19 +91,61 @@ impl Default for Config {
                         model_path: PathBuf::from("./models/streaming-zipformer-en-2023-06-26/encoder-epoch-99-avg-1-chunk-16-left-128.onnx"),
                         tokens_path: Some(PathBuf::from("./models/streaming-zipformer-en-2023-06-26/tokens.txt")),
                         bpe_path: Some(PathBuf::from("./models/streaming-zipformer-en-2023-06-26/bpe.model")),
+                        encoder_path: None,
+                        decoder_path: None,
                         name: "English Zipformer".to_string(),
                         language_code: "en".to_string(),
                         model_type: ModelType::Transducer,
                         sample_rate: None,
                     });
-                    models.insert("ru".to_string(), LanguageModel {
-                        model_path: PathBuf::from("./models/sherpa-onnx-streaming-t-one-russian-2025-09-08/model.onnx"),
-                        tokens_path: Some(PathBuf::from("./models/sherpa-onnx-streaming-t-one-russian-2025-09-08/tokens.txt")),
+                    // Russian T-One model temporarily disabled due to incompatibility with current sherpa-rs bindings
+                    // The T-One CTC model requires t_one_ctc configuration which is not available in sherpa-rs
+                    // models.insert("ru".to_string(), LanguageModel {
+                    //     model_path: PathBuf::from("./models/sherpa-onnx-streaming-t-one-russian-2025-09-08/model.onnx"),
+                    //     tokens_path: Some(PathBuf::from("./models/sherpa-onnx-streaming-t-one-russian-2025-09-08/tokens.txt")),
+                    //     bpe_path: None,
+                    //     name: "Russian T-One CTC".to_string(),
+                    //     language_code: "ru".to_string(),
+                    //     model_type: ModelType::Ctc,
+                    //     sample_rate: Some(8000),
+                    // });
+                    // Russian NeMo CTC model disabled - incompatible with online streaming
+                    // models.insert("ru".to_string(), LanguageModel {
+                    //     model_path: PathBuf::from("./models/sherpa-onnx-nemo-ctc-giga-am-v2-russian-2025-04-19/model.int8.onnx"),
+                    //     tokens_path: Some(PathBuf::from("./models/sherpa-onnx-nemo-ctc-giga-am-v2-russian-2025-04-19/tokens.txt")),
+                    //     bpe_path: None,
+                    //     encoder_path: None,
+                    //     decoder_path: None,
+                    //     name: "Russian NeMo CTC v2".to_string(),
+                    //     language_code: "ru".to_string(),
+                    //     model_type: ModelType::NemoCtc,
+                    //     sample_rate: Some(16000),
+                    // });
+
+                    // Whisper Large-v3 model for multi-language support
+                    models.insert("whisper_large_v3".to_string(), LanguageModel {
+                        model_path: PathBuf::from("./models/whisper-large-v3"),
+                        tokens_path: Some(PathBuf::from("./models/whisper-large-v3/large-v3-tokens.txt")),
                         bpe_path: None,
-                        name: "Russian T-One CTC".to_string(),
-                        language_code: "ru".to_string(),
-                        model_type: ModelType::Ctc,
-                        sample_rate: Some(8000), // Russian T-One model uses 8kHz
+                        encoder_path: Some(PathBuf::from("./models/whisper-large-v3/large-v3-encoder.onnx")),
+                        decoder_path: Some(PathBuf::from("./models/whisper-large-v3/large-v3-decoder.onnx")),
+                        name: "Whisper Large-v3 (Multi-language)".to_string(),
+                        language_code: "auto".to_string(), // Auto-detect language
+                        model_type: ModelType::Whisper,
+                        sample_rate: Some(16000),
+                    });
+
+                    // Whisper Turbo model for comparison
+                    models.insert("whisper_turbo".to_string(), LanguageModel {
+                        model_path: PathBuf::from("./models/whisper-turbo"),
+                        tokens_path: Some(PathBuf::from("./models/whisper-turbo/turbo-tokens.txt")),
+                        bpe_path: None,
+                        encoder_path: Some(PathBuf::from("./models/whisper-turbo/turbo-encoder.onnx")),
+                        decoder_path: Some(PathBuf::from("./models/whisper-turbo/turbo-decoder.onnx")),
+                        name: "Whisper Turbo (Multi-language)".to_string(),
+                        language_code: "auto".to_string(), // Auto-detect language
+                        model_type: ModelType::Whisper,
+                        sample_rate: Some(16000),
                     });
                     models
                 },

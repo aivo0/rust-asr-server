@@ -21,6 +21,11 @@ futures-util = "0.3"
 sherpa-rs = { git = "https://github.com/thewh1teagle/sherpa-rs.git", features = ["download-binaries", "sys"] }
 hound = "3.5"
 
+# Audio format conversion and processing
+symphonia = { version = "0.5", features = ["flac", "wav", "mp3", "aac", "ogg"] }
+rubato = "0.15"  # For sample rate conversion
+tempfile = "3.8"  # For temporary file handling
+
 # Concurrency and threading
 rayon = "1.8"
 
@@ -39,3 +44,5 @@ thiserror = "1.0"
 uuid = { version = "1.0", features = ["v4"] }
 bytes = "1.0"
 base64 = "0.21"
+chrono = { version = "0.4", features = ["serde"] }
+fastrand = "2.0"

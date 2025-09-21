@@ -1,15 +1,18 @@
 use crate::config::{Config, AsrConfig, LanguageModel, ModelType};
 use crate::vad::{VadService, VadResult};
+use crate::audio_utils::AudioConverter;
 use anyhow::{Context, Result};
-use sherpa_rs::sherpa_rs_sys;
+use sherpa_rs::{sherpa_rs_sys, whisper::{WhisperRecognizer, WhisperConfig}};
 use std::sync::Arc;
 use std::ffi::CString;
 use std::mem;
+use std::path::Path;
 use tokio::sync::{mpsc, RwLock};
 use std::sync::Mutex;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 use std::collections::HashMap;
+use std::time::Instant;
 
 fn cstring_from_str(s: &str) -> CString {
     CString::new(s).unwrap_or_else(|_| CString::new("").unwrap())
@@ -55,6 +58,24 @@ impl Drop for OnlineStream {
                 sherpa_rs_sys::SherpaOnnxDestroyOnlineStream(self.stream);
             }
         }
+    }
+}
+
+// Offline Whisper recognizer for batch processing
+pub struct OfflineRecognizer {
+    recognizer: WhisperRecognizer,
+    audio_converter: AudioConverter,
+}
+
+unsafe impl Send for OfflineRecognizer {}
+unsafe impl Sync for OfflineRecognizer {}
+
+// Drop is handled automatically by WhisperRecognizer
+
+impl OfflineRecognizer {
+    pub fn process_audio_chunk(&mut self, samples: &[f32], sample_rate: u32) -> Result<String> {
+        let result = self.recognizer.transcribe(sample_rate, samples);
+        Ok(result.text)
     }
 }
 
@@ -205,8 +226,126 @@ impl AsrService {
 
                 Ok(OnlineRecognizer { recognizer })
             }
+            ModelType::NemoCtc => {
+                // Try to use NeMo CTC model with direct FFI approach
+                // Attempt to use the NeMo model as a CTC model via zipformer2_ctc
+                use crate::sherpa_ffi_extended;
+
+                let model_path = cstring_from_str(&model.model_path.to_string_lossy());
+                let empty_str = cstring_from_str("");
+                let nemo_ctc_type = cstring_from_str("nemo_ctc");
+
+                let config = sherpa_ffi_extended::SherpaOnnxOnlineRecognizerConfig {
+                    feat_config: sherpa_ffi_extended::SherpaOnnxFeatureConfig {
+                        sample_rate: sample_rate,
+                        feature_dim: 80,
+                    },
+                    model_config: sherpa_ffi_extended::SherpaOnnxOnlineModelConfig {
+                        transducer: sherpa_ffi_extended::SherpaOnnxOnlineTransducerModelConfig {
+                            encoder: empty_str.as_ptr(),
+                            decoder: empty_str.as_ptr(),
+                            joiner: empty_str.as_ptr(),
+                        },
+                        paraformer: sherpa_ffi_extended::SherpaOnnxOnlineParaformerModelConfig {
+                            encoder: empty_str.as_ptr(),
+                            decoder: empty_str.as_ptr(),
+                        },
+                        zipformer2_ctc: sherpa_ffi_extended::SherpaOnnxOnlineZipformer2CtcModelConfig {
+                            model: model_path.as_ptr(), // Try using NeMo model as CTC
+                        },
+                        tokens: tokens.as_ptr(),
+                        num_threads: (config.num_threads as i32).max(4),
+                        provider: provider.as_ptr(),
+                        debug: 0,
+                        model_type: nemo_ctc_type.as_ptr(), // Specify nemo_ctc type
+                        modeling_unit: empty_str.as_ptr(),
+                        bpe_vocab: empty_str.as_ptr(),
+                        tokens_buf: empty_str.as_ptr(),
+                        tokens_buf_size: 0,
+                    },
+                    decoding_method: decoding_method.as_ptr(),
+                    max_active_paths: 4,
+                    enable_endpoint: 0,
+                    rule1_min_trailing_silence: 1.2,
+                    rule2_min_trailing_silence: 0.8,
+                    rule3_min_utterance_length: 0.0,
+                    hotwords_file: empty_str.as_ptr(),
+                    hotwords_score: 1.5,
+                    ctc_fst_decoder_config: sherpa_ffi_extended::SherpaOnnxOnlineCtcFstDecoderConfig {
+                        graph: empty_str.as_ptr(),
+                        max_active: 3000,
+                    },
+                    rule_fsts: empty_str.as_ptr(),
+                    rule_fars: empty_str.as_ptr(),
+                    blank_penalty: 0.0,
+                    hotwords_buf: empty_str.as_ptr(),
+                    hotwords_buf_size: 0,
+                    hr: sherpa_ffi_extended::SherpaOnnxHomophoneReplacerConfig {
+                        dict_dir: empty_str.as_ptr(),
+                        lexicon: empty_str.as_ptr(),
+                        rule_fsts: empty_str.as_ptr(),
+                    },
+                };
+
+                let recognizer = unsafe {
+                    sherpa_ffi_extended::SherpaOnnxCreateOnlineRecognizer(&config)
+                };
+
+                if recognizer.is_null() {
+                    anyhow::bail!("Failed to create online NeMo CTC recognizer");
+                }
+
+                info!("Successfully created NeMo CTC recognizer for Russian language");
+                Ok(OnlineRecognizer { recognizer })
+            }
+            ModelType::Whisper => {
+                // Whisper models use offline processing, but we'll create a dummy online recognizer
+                // The actual Whisper processing will be handled separately with OfflineRecognizer
+                anyhow::bail!("Whisper models require offline processing and are not supported in online mode")
+            }
         }
 
+    }
+
+    pub fn try_create_offline_whisper_recognizer(config: &AsrConfig, model: &LanguageModel) -> Result<OfflineRecognizer> {
+        let encoder_path = model.encoder_path.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Encoder path is required for Whisper models"))?;
+        let decoder_path = model.decoder_path.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Decoder path is required for Whisper models"))?;
+        let tokens_path = model.tokens_path.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Tokens path is required for Whisper models"))?;
+
+        // Determine language (auto-detect if "auto", otherwise use specified language)
+        let language = if model.language_code == "auto" {
+            "auto".to_string()
+        } else {
+            model.language_code.clone()
+        };
+
+        let sample_rate = model.sample_rate.unwrap_or(config.sample_rate);
+
+        let whisper_config = WhisperConfig {
+            encoder: encoder_path.to_string_lossy().to_string(),
+            decoder: decoder_path.to_string_lossy().to_string(),
+            tokens: tokens_path.to_string_lossy().to_string(),
+            language,
+            bpe_vocab: None,
+            tail_paddings: Some(0),
+            provider: Some(config.provider.clone()),
+            num_threads: Some(config.num_threads as i32),
+            debug: false,
+        };
+
+        let recognizer = WhisperRecognizer::new(whisper_config)
+            .map_err(|e| anyhow::anyhow!("Failed to create Whisper recognizer: {}", e))?;
+
+        let audio_converter = AudioConverter::new(sample_rate);
+
+        info!("Successfully created Whisper offline recognizer: {}", model.name);
+        Ok(OfflineRecognizer {
+            recognizer,
+            audio_converter,
+        })
     }
 
     pub async fn new(config: &Config) -> Result<Self> {
