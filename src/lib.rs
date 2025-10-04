@@ -2,7 +2,6 @@ pub mod config;
 pub mod asr;
 pub mod websocket;
 pub mod vad;
-pub mod sherpa_ffi_extended;
 pub mod audio_utils;
 pub mod benchmark;
 pub mod pseudo_streaming;

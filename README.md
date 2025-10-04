@@ -16,6 +16,9 @@ This server follows the optimal pattern for streaming ASR:
 - 🔧 **Configurable**: TOML-based configuration system
 - 📡 **WebSocket Streaming**: Real-time audio streaming and transcription results
 - 🎯 **Sherpa-ONNX Integration**: Real sherpa-onnx with Estonian-English streaming zipformer model
+- 🎙️ **Whisper Support**: OpenAI Whisper Large-v3 and Turbo models for offline transcription
+- 🌍 **Multi-Language**: Estonian, English, Russian, and Ukrainian language support
+- 🎵 **Multi-Format Audio**: Support for Opus, FLAC, WAV, MP3, and AAC audio formats
 - 🛡️ **Safe & Fast**: Built with Rust for memory safety and performance
 - 🌍 **Production Ready**: Successfully bypassed sherpa-rs build issues using git dependency
 
@@ -27,6 +30,29 @@ This server follows the optimal pattern for streaming ASR:
    ```
 
 2. **Connect via WebSocket:** The server runs on `ws://127.0.0.1:8080/ws`
+
+## Offline Transcription (Whisper)
+
+For batch transcription of audio files using Whisper models:
+
+1. **Convert audio to WAV format (if needed):**
+   ```bash
+   ffmpeg -i audio.opus -ar 16000 -ac 1 audio.wav
+   ```
+
+2. **Run transcription with both models:**
+   ```bash
+   # Ensure library path is set
+   export LD_LIBRARY_PATH="/path/to/sherpa/lib:$LD_LIBRARY_PATH"
+
+   # Run transcription binaries
+   cargo run --bin whisper_simple_test
+   cargo run --bin transcribe_with_working_models
+   ```
+
+3. **Example output files:**
+   - `audio_whisper_large_v3.txt` - Large-v3 transcription
+   - `audio_whisper_turbo.txt` - Turbo transcription
 
 ## WebSocket Protocol
 
@@ -94,12 +120,32 @@ This server follows the optimal pattern for streaming ASR:
 
 ## Model Setup
 
+### Streaming Models (Online Recognition)
+
 The server uses the Estonian-English streaming zipformer model from HuggingFace:
 
 ```bash
 # Model is automatically downloaded to:
 # ./models/streaming-zipformer-large.et-en/
 ```
+
+### Whisper Models (Offline Recognition)
+
+For offline transcription with OpenAI Whisper models:
+
+```bash
+# Download Whisper Large-v3 model
+wget https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-large-v3.tar.bz2
+tar xvf sherpa-onnx-whisper-large-v3.tar.bz2
+mv sherpa-onnx-whisper-large-v3 models/whisper-large-v3
+
+# Download Whisper Turbo model
+wget https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-turbo.tar.bz2
+tar xvf sherpa-onnx-whisper-turbo.tar.bz2
+mv sherpa-onnx-whisper-turbo models/whisper-turbo
+```
+
+**Note:** Whisper models in sherpa-onnx process only the first 30 seconds of audio due to architectural limitations.
 
 ## Configuration
 
@@ -156,6 +202,38 @@ If you encounter checksum errors with the published sherpa-rs crate:
 # Use git dependency instead of crates.io version
 sherpa-rs = { git = "https://github.com/thewh1teagle/sherpa-rs.git", features = ["download-binaries"] }
 ```
+
+### Library Linking Issues (sherpa-onnx)
+
+If you encounter runtime errors like `libsherpa-onnx-c-api.so => not found` or `fatal runtime error: Rust cannot catch foreign exceptions`, this indicates that the sherpa-onnx C library is not found at runtime.
+
+**Solution:**
+
+1. **Locate the sherpa-onnx library:** Find where the library was installed. Common locations:
+   ```bash
+   # Check if you have a working installation (e.g., from desktop-asr project)
+   find /home/$USER -name "libsherpa-onnx-c-api.so" 2>/dev/null
+   ```
+
+2. **Set library path before running:**
+   ```bash
+   export LD_LIBRARY_PATH="/path/to/sherpa/lib:$LD_LIBRARY_PATH"
+   cargo run
+   ```
+
+3. **For permanent solution, copy to system location:**
+   ```bash
+   sudo cp /path/to/libsherpa-onnx-c-api.so /usr/local/lib/
+   sudo ldconfig
+   ```
+
+4. **Example with working desktop-asr setup:**
+   ```bash
+   export LD_LIBRARY_PATH="/home/aivo/dev2/desktop-asr/dist/lib:$LD_LIBRARY_PATH"
+   cargo run --bin transcribe_with_working_models
+   ```
+
+**Note:** This issue typically occurs after a `cargo clean` rebuild or when sherpa-rs downloads/builds new binaries but doesn't place them in the system library path.
 
 ## Development
 

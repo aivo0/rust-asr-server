@@ -6,13 +6,11 @@ use sherpa_rs::{sherpa_rs_sys, whisper::{WhisperRecognizer, WhisperConfig}};
 use std::sync::Arc;
 use std::ffi::CString;
 use std::mem;
-use std::path::Path;
 use tokio::sync::{mpsc, RwLock};
 use std::sync::Mutex;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 use std::collections::HashMap;
-use std::time::Instant;
 
 fn cstring_from_str(s: &str) -> CString {
     CString::new(s).unwrap_or_else(|_| CString::new("").unwrap())
@@ -224,78 +222,6 @@ impl AsrService {
                     anyhow::bail!("Failed to create online CTC recognizer");
                 }
 
-                Ok(OnlineRecognizer { recognizer })
-            }
-            ModelType::NemoCtc => {
-                // Try to use NeMo CTC model with direct FFI approach
-                // Attempt to use the NeMo model as a CTC model via zipformer2_ctc
-                use crate::sherpa_ffi_extended;
-
-                let model_path = cstring_from_str(&model.model_path.to_string_lossy());
-                let empty_str = cstring_from_str("");
-                let nemo_ctc_type = cstring_from_str("nemo_ctc");
-
-                let config = sherpa_ffi_extended::SherpaOnnxOnlineRecognizerConfig {
-                    feat_config: sherpa_ffi_extended::SherpaOnnxFeatureConfig {
-                        sample_rate: sample_rate,
-                        feature_dim: 80,
-                    },
-                    model_config: sherpa_ffi_extended::SherpaOnnxOnlineModelConfig {
-                        transducer: sherpa_ffi_extended::SherpaOnnxOnlineTransducerModelConfig {
-                            encoder: empty_str.as_ptr(),
-                            decoder: empty_str.as_ptr(),
-                            joiner: empty_str.as_ptr(),
-                        },
-                        paraformer: sherpa_ffi_extended::SherpaOnnxOnlineParaformerModelConfig {
-                            encoder: empty_str.as_ptr(),
-                            decoder: empty_str.as_ptr(),
-                        },
-                        zipformer2_ctc: sherpa_ffi_extended::SherpaOnnxOnlineZipformer2CtcModelConfig {
-                            model: model_path.as_ptr(), // Try using NeMo model as CTC
-                        },
-                        tokens: tokens.as_ptr(),
-                        num_threads: (config.num_threads as i32).max(4),
-                        provider: provider.as_ptr(),
-                        debug: 0,
-                        model_type: nemo_ctc_type.as_ptr(), // Specify nemo_ctc type
-                        modeling_unit: empty_str.as_ptr(),
-                        bpe_vocab: empty_str.as_ptr(),
-                        tokens_buf: empty_str.as_ptr(),
-                        tokens_buf_size: 0,
-                    },
-                    decoding_method: decoding_method.as_ptr(),
-                    max_active_paths: 4,
-                    enable_endpoint: 0,
-                    rule1_min_trailing_silence: 1.2,
-                    rule2_min_trailing_silence: 0.8,
-                    rule3_min_utterance_length: 0.0,
-                    hotwords_file: empty_str.as_ptr(),
-                    hotwords_score: 1.5,
-                    ctc_fst_decoder_config: sherpa_ffi_extended::SherpaOnnxOnlineCtcFstDecoderConfig {
-                        graph: empty_str.as_ptr(),
-                        max_active: 3000,
-                    },
-                    rule_fsts: empty_str.as_ptr(),
-                    rule_fars: empty_str.as_ptr(),
-                    blank_penalty: 0.0,
-                    hotwords_buf: empty_str.as_ptr(),
-                    hotwords_buf_size: 0,
-                    hr: sherpa_ffi_extended::SherpaOnnxHomophoneReplacerConfig {
-                        dict_dir: empty_str.as_ptr(),
-                        lexicon: empty_str.as_ptr(),
-                        rule_fsts: empty_str.as_ptr(),
-                    },
-                };
-
-                let recognizer = unsafe {
-                    sherpa_ffi_extended::SherpaOnnxCreateOnlineRecognizer(&config)
-                };
-
-                if recognizer.is_null() {
-                    anyhow::bail!("Failed to create online NeMo CTC recognizer");
-                }
-
-                info!("Successfully created NeMo CTC recognizer for Russian language");
                 Ok(OnlineRecognizer { recognizer })
             }
             ModelType::Whisper => {
@@ -657,6 +583,35 @@ impl AsrService {
 
     pub fn is_language_supported(&self, language: &str) -> bool {
         self.config.models.contains_key(language)
+    }
+
+    pub fn get_available_offline_models(&self) -> Vec<String> {
+        self.config.models
+            .iter()
+            .filter(|(_, model)| model.model_type == ModelType::Whisper)
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
+    pub async fn transcribe_offline(&self, samples: Vec<f32>, model_name: &str, _language: Option<&str>) -> Result<String> {
+        // Get the model configuration
+        let model = self.config.models.get(model_name)
+            .ok_or_else(|| anyhow::anyhow!("Model '{}' not found", model_name))?;
+
+        // Ensure it's a Whisper model
+        if model.model_type != ModelType::Whisper {
+            return Err(anyhow::anyhow!("Model '{}' is not an offline Whisper model", model_name));
+        }
+
+        // Create offline recognizer
+        let mut offline_recognizer = Self::try_create_offline_whisper_recognizer(&self.config, model)?;
+
+        // Process the audio
+        let sample_rate = model.sample_rate.unwrap_or(self.config.sample_rate);
+        let text = offline_recognizer.process_audio_chunk(&samples, sample_rate)?;
+
+        info!("Offline transcription completed using model '{}': {} characters", model_name, text.len());
+        Ok(text)
     }
 
 

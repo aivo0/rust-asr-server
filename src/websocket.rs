@@ -15,10 +15,17 @@ pub enum ClientMessage {
         sample_rate: Option<u32>,
         format: Option<String>,
         language: Option<String>,
+        mode: Option<String>, // "streaming" or "offline"
     },
     #[serde(rename = "audio")]
     Audio {
         data: String, // base64 encoded audio data
+    },
+    #[serde(rename = "transcribe")]
+    Transcribe {
+        data: String, // base64 encoded complete audio data for offline processing
+        language: Option<String>,
+        model: Option<String>, // Model identifier like "whisper_turbo" or "whisper_large_v3"
     },
     #[serde(rename = "stop")]
     Stop,
@@ -34,6 +41,7 @@ pub enum ServerMessage {
         session_id: String,
         language: String,
         available_languages: Vec<String>,
+        available_models: Vec<String>, // Available offline models
     },
     #[serde(rename = "transcript")]
     Transcript {
@@ -41,6 +49,14 @@ pub enum ServerMessage {
         text: String,
         is_final: bool,
         confidence: Option<f32>,
+    },
+    #[serde(rename = "transcription_result")]
+    TranscriptionResult {
+        text: String,
+        model: String,
+        language: String,
+        processing_time_ms: u64,
+        success: bool,
     },
     #[serde(rename = "error")]
     Error {
@@ -159,7 +175,7 @@ async fn handle_text_message(
         .map_err(|e| anyhow::anyhow!("Invalid JSON message: {}", e))?;
 
     match client_msg {
-        ClientMessage::Start { sample_rate: _, format: _, language } => {
+        ClientMessage::Start { sample_rate: _, format: _, language, mode: _ } => {
             if session_id.is_some() {
                 warn!("Session already active, ignoring start request");
                 return Ok(());
@@ -181,6 +197,7 @@ async fn handle_text_message(
                 session_id: sid.to_string(),
                 language: selected_language.to_string(),
                 available_languages: asr_service.get_available_languages(),
+                available_models: asr_service.get_available_offline_models(),
             };
 
             send_message(sender, &ready_msg).await?;
@@ -206,6 +223,61 @@ async fn handle_text_message(
                 };
 
                 asr_service.process_audio(session_id.unwrap(), audio_chunk).await?;
+            }
+        }
+
+        ClientMessage::Transcribe { data, language, model } => {
+            // Handle offline transcription request
+            let start_time = std::time::Instant::now();
+
+            // Decode base64 audio data
+            use base64::Engine;
+            let audio_bytes = base64::engine::general_purpose::STANDARD.decode(&data)
+                .map_err(|e| anyhow::anyhow!("Invalid base64 audio data: {}", e))?;
+
+            let samples = bytes_to_f32_samples(&audio_bytes);
+
+            if samples.is_empty() {
+                let error_result = ServerMessage::TranscriptionResult {
+                    text: "".to_string(),
+                    model: model.unwrap_or("unknown".to_string()),
+                    language: language.unwrap_or("auto".to_string()),
+                    processing_time_ms: start_time.elapsed().as_millis() as u64,
+                    success: false,
+                };
+                send_message(sender, &error_result).await?;
+                return Ok(());
+            }
+
+            // Use specified model or default to whisper_turbo
+            let model_name = model.as_deref().unwrap_or("whisper_turbo");
+
+            // Process offline transcription
+            match asr_service.transcribe_offline(samples, model_name, language.as_deref()).await {
+                Ok(text) => {
+                    let result = ServerMessage::TranscriptionResult {
+                        text,
+                        model: model_name.to_string(),
+                        language: language.unwrap_or("auto".to_string()),
+                        processing_time_ms: start_time.elapsed().as_millis() as u64,
+                        success: true,
+                    };
+                    send_message(sender, &result).await?;
+                    info!("Completed offline transcription using model '{}' in {}ms",
+                          model_name, start_time.elapsed().as_millis());
+                }
+                Err(e) => {
+                    let error_result = ServerMessage::TranscriptionResult {
+                        text: "".to_string(),
+                        model: model_name.to_string(),
+                        language: language.unwrap_or("auto".to_string()),
+                        processing_time_ms: start_time.elapsed().as_millis() as u64,
+                        success: false,
+                    };
+                    send_message(sender, &error_result).await?;
+                    error!("Offline transcription failed: {}", e);
+                    return Err(anyhow::anyhow!("Transcription failed: {}", e));
+                }
             }
         }
 

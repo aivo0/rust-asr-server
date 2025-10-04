@@ -192,7 +192,6 @@ impl PerformanceAnalyzer {
             }
             ModelType::Transducer => 800,
             ModelType::Ctc => 600,
-            ModelType::NemoCtc => 900,
         }
     }
 
@@ -201,7 +200,6 @@ impl PerformanceAnalyzer {
             ModelType::Whisper => 0.93, // Generally high accuracy
             ModelType::Transducer => 0.88,
             ModelType::Ctc => 0.85,
-            ModelType::NemoCtc => 0.87,
         }
     }
 

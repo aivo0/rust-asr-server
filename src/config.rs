@@ -15,7 +15,6 @@ pub struct Config {
 pub enum ModelType {
     Transducer,
     Ctc,
-    NemoCtc,
     Whisper,
 }
 
@@ -108,18 +107,6 @@ impl Default for Config {
                     //     language_code: "ru".to_string(),
                     //     model_type: ModelType::Ctc,
                     //     sample_rate: Some(8000),
-                    // });
-                    // Russian NeMo CTC model disabled - incompatible with online streaming
-                    // models.insert("ru".to_string(), LanguageModel {
-                    //     model_path: PathBuf::from("./models/sherpa-onnx-nemo-ctc-giga-am-v2-russian-2025-04-19/model.int8.onnx"),
-                    //     tokens_path: Some(PathBuf::from("./models/sherpa-onnx-nemo-ctc-giga-am-v2-russian-2025-04-19/tokens.txt")),
-                    //     bpe_path: None,
-                    //     encoder_path: None,
-                    //     decoder_path: None,
-                    //     name: "Russian NeMo CTC v2".to_string(),
-                    //     language_code: "ru".to_string(),
-                    //     model_type: ModelType::NemoCtc,
-                    //     sample_rate: Some(16000),
                     // });
 
                     // Whisper Large-v3 model for multi-language support
