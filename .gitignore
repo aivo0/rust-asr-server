@@ -34,3 +34,5 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.temp
+models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/
+*.tar.bz2

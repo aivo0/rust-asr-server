@@ -1,6 +1,6 @@
 # Rust Streaming ASR WebSocket Server
 
-A high-performance WebSocket streaming ASR server built with Rust, implementing the ideal async I/O + parallel CPU architecture for speech recognition.
+A high-performance WebSocket streaming ASR server built with Rust, implementing async I/O + parallel CPU architecture for speech recognition.
 
 ## Architecture
 
