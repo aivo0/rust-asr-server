@@ -17,6 +17,7 @@ pub enum ModelType {
     Transducer,
     Ctc,
     Whisper,
+    NemoTransducer,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,8 +25,9 @@ pub struct LanguageModel {
     pub model_path: PathBuf,
     pub tokens_path: Option<PathBuf>,
     pub bpe_path: Option<PathBuf>,
-    pub encoder_path: Option<PathBuf>, // For Whisper models
-    pub decoder_path: Option<PathBuf>, // For Whisper models
+    pub encoder_path: Option<PathBuf>, // For Whisper and NeMo models
+    pub decoder_path: Option<PathBuf>, // For Whisper and NeMo models
+    pub joiner_path: Option<PathBuf>, // For NeMo transducer models
     pub name: String,
     pub language_code: String,
     pub model_type: ModelType,
@@ -112,7 +114,7 @@ impl Default for Config {
                 sample_rate: 22050,
             },
             asr: AsrConfig {
-                default_language: "en".to_string(),
+                default_language: "et".to_string(),
                 models: {
                     let mut models = std::collections::HashMap::new();
                     models.insert("et".to_string(), LanguageModel {
@@ -121,6 +123,7 @@ impl Default for Config {
                         bpe_path: None,
                         encoder_path: None,
                         decoder_path: None,
+                        joiner_path: None,
                         name: "Estonian/English Zipformer".to_string(),
                         language_code: "et".to_string(),
                         model_type: ModelType::Transducer,
@@ -132,6 +135,7 @@ impl Default for Config {
                         bpe_path: Some(PathBuf::from("./models/streaming-zipformer-en-2023-06-26/bpe.model")),
                         encoder_path: None,
                         decoder_path: None,
+                        joiner_path: None,
                         name: "English Zipformer".to_string(),
                         language_code: "en".to_string(),
                         model_type: ModelType::Transducer,
@@ -156,6 +160,7 @@ impl Default for Config {
                         bpe_path: None,
                         encoder_path: Some(PathBuf::from("./models/whisper-large-v3/large-v3-encoder.onnx")),
                         decoder_path: Some(PathBuf::from("./models/whisper-large-v3/large-v3-decoder.onnx")),
+                        joiner_path: None,
                         name: "Whisper Large-v3 (Multi-language)".to_string(),
                         language_code: "auto".to_string(), // Auto-detect language
                         model_type: ModelType::Whisper,
@@ -169,9 +174,24 @@ impl Default for Config {
                         bpe_path: None,
                         encoder_path: Some(PathBuf::from("./models/whisper-turbo/turbo-encoder.onnx")),
                         decoder_path: Some(PathBuf::from("./models/whisper-turbo/turbo-decoder.onnx")),
+                        joiner_path: None,
                         name: "Whisper Turbo (Multi-language)".to_string(),
                         language_code: "auto".to_string(), // Auto-detect language
                         model_type: ModelType::Whisper,
+                        sample_rate: Some(16000),
+                    });
+
+                    // NVIDIA Parakeet TDT 0.6B v3 - 25 European languages
+                    models.insert("parakeet_tdt_v3".to_string(), LanguageModel {
+                        model_path: PathBuf::from("./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/encoder.int8.onnx"),
+                        tokens_path: Some(PathBuf::from("./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/tokens.txt")),
+                        bpe_path: None,
+                        encoder_path: Some(PathBuf::from("./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/encoder.int8.onnx")),
+                        decoder_path: Some(PathBuf::from("./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/decoder.int8.onnx")),
+                        joiner_path: Some(PathBuf::from("./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/joiner.int8.onnx")),
+                        name: "Parakeet TDT v3 (25 European languages)".to_string(),
+                        language_code: "auto".to_string(), // Auto-detect language
+                        model_type: ModelType::NemoTransducer,
                         sample_rate: Some(16000),
                     });
                     models

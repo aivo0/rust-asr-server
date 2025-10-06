@@ -190,6 +190,7 @@ impl PerformanceAnalyzer {
                 // Estimate based on model size
                 1200 // MB, typical for large models
             }
+            ModelType::NemoTransducer => 700, // int8 quantized model
             ModelType::Transducer => 800,
             ModelType::Ctc => 600,
         }
@@ -198,6 +199,7 @@ impl PerformanceAnalyzer {
     fn estimate_quality_score(model_type: &ModelType) -> f32 {
         match model_type {
             ModelType::Whisper => 0.93, // Generally high accuracy
+            ModelType::NemoTransducer => 0.90, // Parakeet TDT high accuracy
             ModelType::Transducer => 0.88,
             ModelType::Ctc => 0.85,
         }

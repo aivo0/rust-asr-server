@@ -38,7 +38,7 @@ use crate::audio_utils::AudioConverter;
 use anyhow::{Context, Result};
 use sherpa_rs::{sherpa_rs_sys, whisper::{WhisperRecognizer, WhisperConfig}};
 use std::sync::Arc;
-use std::ffi::CString;
+use std::ffi::{CString, CStr};
 use std::mem;
 use tokio::sync::{mpsc, RwLock};
 use std::sync::Mutex;
@@ -48,6 +48,21 @@ use std::collections::HashMap;
 
 fn cstring_from_str(s: &str) -> CString {
     CString::new(s).unwrap_or_else(|_| CString::new("").unwrap())
+}
+
+mod utils {
+    use std::ffi::CStr;
+
+    pub fn cstr_to_string(ptr: *const i8) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        unsafe {
+            CStr::from_ptr(ptr)
+                .to_string_lossy()
+                .into_owned()
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -93,21 +108,78 @@ impl Drop for OnlineStream {
     }
 }
 
-// Offline Whisper recognizer for batch processing
-pub struct OfflineRecognizer {
+// Trait for offline recognizers
+pub trait OfflineRecognizerTrait: Send + Sync {
+    fn transcribe(&mut self, sample_rate: u32, samples: &[f32]) -> Result<String>;
+}
+
+// Wrapper for Whisper recognizer
+pub struct WhisperOfflineRecognizer {
     recognizer: WhisperRecognizer,
+}
+
+impl OfflineRecognizerTrait for WhisperOfflineRecognizer {
+    fn transcribe(&mut self, sample_rate: u32, samples: &[f32]) -> Result<String> {
+        let result = self.recognizer.transcribe(sample_rate, samples);
+        Ok(result.text)
+    }
+}
+
+unsafe impl Send for WhisperOfflineRecognizer {}
+unsafe impl Sync for WhisperOfflineRecognizer {}
+
+// Wrapper for NeMo Transducer recognizer
+pub struct NemoTransducerRecognizer {
+    recognizer: *const sherpa_rs_sys::SherpaOnnxOfflineRecognizer,
+}
+
+impl OfflineRecognizerTrait for NemoTransducerRecognizer {
+    fn transcribe(&mut self, sample_rate: u32, samples: &[f32]) -> Result<String> {
+        unsafe {
+            let stream = sherpa_rs_sys::SherpaOnnxCreateOfflineStream(self.recognizer);
+            sherpa_rs_sys::SherpaOnnxAcceptWaveformOffline(
+                stream,
+                sample_rate as i32,
+                samples.as_ptr(),
+                samples.len() as i32,
+            );
+            sherpa_rs_sys::SherpaOnnxDecodeOfflineStream(self.recognizer, stream);
+            let result_ptr = sherpa_rs_sys::SherpaOnnxGetOfflineStreamResult(stream);
+            let raw_result = result_ptr.read();
+
+            let text = utils::cstr_to_string(raw_result.text as _);
+
+            // Free
+            sherpa_rs_sys::SherpaOnnxDestroyOfflineRecognizerResult(result_ptr);
+            sherpa_rs_sys::SherpaOnnxDestroyOfflineStream(stream);
+            Ok(text)
+        }
+    }
+}
+
+unsafe impl Send for NemoTransducerRecognizer {}
+unsafe impl Sync for NemoTransducerRecognizer {}
+
+impl Drop for NemoTransducerRecognizer {
+    fn drop(&mut self) {
+        unsafe {
+            sherpa_rs_sys::SherpaOnnxDestroyOfflineRecognizer(self.recognizer);
+        }
+    }
+}
+
+// Offline recognizer for batch processing
+pub struct OfflineRecognizer {
+    recognizer: Box<dyn OfflineRecognizerTrait>,
     audio_converter: AudioConverter,
 }
 
 unsafe impl Send for OfflineRecognizer {}
 unsafe impl Sync for OfflineRecognizer {}
 
-// Drop is handled automatically by WhisperRecognizer
-
 impl OfflineRecognizer {
     pub fn process_audio_chunk(&mut self, samples: &[f32], sample_rate: u32) -> Result<String> {
-        let result = self.recognizer.transcribe(sample_rate, samples);
-        Ok(result.text)
+        self.recognizer.transcribe(sample_rate, samples)
     }
 }
 
@@ -265,6 +337,9 @@ impl AsrService {
                 // The actual Whisper processing will be handled separately with OfflineRecognizer
                 anyhow::bail!("Whisper models require offline processing and are not supported in online mode")
             }
+            ModelType::NemoTransducer => {
+                anyhow::bail!("NeMo Transducer models require offline processing and are not supported in online mode")
+            }
         }
 
     }
@@ -298,12 +373,135 @@ impl AsrService {
             debug: false,
         };
 
-        let recognizer = WhisperRecognizer::new(whisper_config)
+        let whisper = WhisperRecognizer::new(whisper_config)
             .map_err(|e| anyhow::anyhow!("Failed to create Whisper recognizer: {}", e))?;
+
+        let recognizer = Box::new(WhisperOfflineRecognizer {
+            recognizer: whisper,
+        });
 
         let audio_converter = AudioConverter::new(sample_rate);
 
         info!("Successfully created Whisper offline recognizer: {}", model.name);
+        Ok(OfflineRecognizer {
+            recognizer,
+            audio_converter,
+        })
+    }
+
+    pub fn try_create_offline_nemo_transducer_recognizer(config: &AsrConfig, model: &LanguageModel) -> Result<OfflineRecognizer> {
+        use std::ptr::null;
+
+        let encoder_path = model.encoder_path.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Encoder path is required for NeMo transducer models"))?;
+        let decoder_path = model.decoder_path.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Decoder path is required for NeMo transducer models"))?;
+        let joiner_path = model.joiner_path.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Joiner path is required for NeMo transducer models"))?;
+        let tokens_path = model.tokens_path.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Tokens path is required for NeMo transducer models"))?;
+
+        let sample_rate = model.sample_rate.unwrap_or(config.sample_rate);
+
+        // Create C strings for sherpa-onnx FFI
+        let decoder_ptr = cstring_from_str(&decoder_path.to_string_lossy());
+        let encoder_ptr = cstring_from_str(&encoder_path.to_string_lossy());
+        let joiner_ptr = cstring_from_str(&joiner_path.to_string_lossy());
+        let provider_ptr = cstring_from_str(&config.provider);
+        let tokens_ptr = cstring_from_str(&tokens_path.to_string_lossy());
+        let model_type_ptr = cstring_from_str("nemo_transducer");
+        let decoding_method_ptr = cstring_from_str("greedy_search");
+
+        let transducer_config = sherpa_rs_sys::SherpaOnnxOfflineTransducerModelConfig {
+            decoder: decoder_ptr.as_ptr(),
+            encoder: encoder_ptr.as_ptr(),
+            joiner: joiner_ptr.as_ptr(),
+        };
+
+        // Offline model config with model_type set for NeMo transducer
+        let model_config = sherpa_rs_sys::SherpaOnnxOfflineModelConfig {
+            num_threads: config.num_threads as i32,
+            debug: 0,
+            provider: provider_ptr.as_ptr(),
+            transducer: transducer_config,
+            tokens: tokens_ptr.as_ptr(),
+            model_type: model_type_ptr.as_ptr(),
+            // NULLs
+            bpe_vocab: null(),
+            modeling_unit: null(),
+            paraformer: sherpa_rs_sys::SherpaOnnxOfflineParaformerModelConfig { model: null() },
+            tdnn: sherpa_rs_sys::SherpaOnnxOfflineTdnnModelConfig { model: null() },
+            fire_red_asr: sherpa_rs_sys::SherpaOnnxOfflineFireRedAsrModelConfig {
+                encoder: null(),
+                decoder: null(),
+            },
+            telespeech_ctc: null(),
+            nemo_ctc: sherpa_rs_sys::SherpaOnnxOfflineNemoEncDecCtcModelConfig { model: null() },
+            whisper: sherpa_rs_sys::SherpaOnnxOfflineWhisperModelConfig {
+                encoder: null(),
+                decoder: null(),
+                language: null(),
+                task: null(),
+                tail_paddings: 0,
+            },
+            sense_voice: sherpa_rs_sys::SherpaOnnxOfflineSenseVoiceModelConfig {
+                language: null(),
+                model: null(),
+                use_itn: 0,
+            },
+            moonshine: sherpa_rs_sys::SherpaOnnxOfflineMoonshineModelConfig {
+                preprocessor: null(),
+                encoder: null(),
+                uncached_decoder: null(),
+                cached_decoder: null(),
+            },
+            dolphin: sherpa_rs_sys::SherpaOnnxOfflineDolphinModelConfig {
+                model: null(),
+            },
+        };
+
+        // Recognizer config
+        let recognizer_config = sherpa_rs_sys::SherpaOnnxOfflineRecognizerConfig {
+            model_config,
+            decoding_method: decoding_method_ptr.as_ptr(),
+            blank_penalty: 0.0,
+            feat_config: sherpa_rs_sys::SherpaOnnxFeatureConfig {
+                sample_rate: 16000,
+                feature_dim: 80,
+            },
+            hotwords_file: null(),
+            hotwords_score: 0.0,
+            lm_config: sherpa_rs_sys::SherpaOnnxOfflineLMConfig {
+                model: null(),
+                scale: 0.0,
+            },
+            max_active_paths: 4,
+            rule_fars: null(),
+            rule_fsts: null(),
+            hr: sherpa_rs_sys::SherpaOnnxHomophoneReplacerConfig {
+                dict_dir: null(),
+                lexicon: null(),
+                rule_fsts: null(),
+            },
+        };
+
+        let recognizer_ptr = unsafe {
+            sherpa_rs_sys::SherpaOnnxCreateOfflineRecognizer(&recognizer_config)
+        };
+
+        if recognizer_ptr.is_null() {
+            anyhow::bail!("Failed to create NeMo transducer recognizer");
+        }
+
+        let nemo_recognizer = NemoTransducerRecognizer {
+            recognizer: recognizer_ptr,
+        };
+
+        let recognizer = Box::new(nemo_recognizer);
+
+        let audio_converter = AudioConverter::new(sample_rate);
+
+        info!("Successfully created NeMo transducer offline recognizer: {}", model.name);
         Ok(OfflineRecognizer {
             recognizer,
             audio_converter,
@@ -625,7 +823,10 @@ impl AsrService {
     pub fn get_available_offline_models(&self) -> Vec<String> {
         self.config.models
             .iter()
-            .filter(|(_, model)| model.model_type == ModelType::Whisper)
+            .filter(|(_, model)| {
+                model.model_type == ModelType::Whisper ||
+                model.model_type == ModelType::NemoTransducer
+            })
             .map(|(key, _)| key.clone())
             .collect()
     }
@@ -635,13 +836,18 @@ impl AsrService {
         let model = self.config.models.get(model_name)
             .ok_or_else(|| anyhow::anyhow!("Model '{}' not found", model_name))?;
 
-        // Ensure it's a Whisper model
-        if model.model_type != ModelType::Whisper {
-            return Err(anyhow::anyhow!("Model '{}' is not an offline Whisper model", model_name));
-        }
-
-        // Create offline recognizer
-        let mut offline_recognizer = Self::try_create_offline_whisper_recognizer(&self.config, model)?;
+        // Create offline recognizer based on model type
+        let mut offline_recognizer = match model.model_type {
+            ModelType::Whisper => {
+                Self::try_create_offline_whisper_recognizer(&self.config, model)?
+            }
+            ModelType::NemoTransducer => {
+                Self::try_create_offline_nemo_transducer_recognizer(&self.config, model)?
+            }
+            _ => {
+                return Err(anyhow::anyhow!("Model '{}' is not an offline model", model_name));
+            }
+        };
 
         // Process the audio
         let sample_rate = model.sample_rate.unwrap_or(self.config.sample_rate);
