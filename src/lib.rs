@@ -1,15 +1,18 @@
 pub mod config;
 pub mod asr;
 pub mod websocket;
-pub mod vad;
+// pub mod vad;  // Temporarily disabled due to sherpa-rs v1.12.9 update
 pub mod audio_utils;
 pub mod benchmark;
 pub mod pseudo_streaming;
 pub mod performance_analysis;
+pub mod tts;
+pub mod tts_websocket;
 
-pub use config::{Config, AsrConfig, LanguageModel, ModelType};
+pub use config::{Config, AsrConfig, TtsConfig, LanguageModel, VoiceModel, ModelType};
 pub use asr::AsrService;
-pub use vad::{VadService, VadResult};
+pub use tts::TtsService;
+// pub use vad::{VadService, VadResult};  // Temporarily disabled
 pub use audio_utils::AudioConverter;
 pub use benchmark::WhisperBenchmark;
 pub use pseudo_streaming::{PseudoStreamingConfig, PseudoStreamingProcessor, StreamingResult};

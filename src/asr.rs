@@ -1,5 +1,39 @@
 use crate::config::{Config, AsrConfig, LanguageModel, ModelType};
-use crate::vad::{VadService, VadResult};
+// use crate::vad::{VadService, VadResult};  // Temporarily disabled due to sherpa-rs update
+
+// Temporary dummy types for VAD (disabled due to sherpa-rs update)
+#[derive(Clone)]
+struct VadService;
+impl VadService {
+    fn new<T>(_config: &T) -> Result<Self> {
+        Ok(VadService)
+    }
+    fn is_speech(&self, _audio: &[f32]) -> bool {
+        true  // Always return true (no VAD)
+    }
+    fn create_session(&self, _session_id: Uuid) -> Result<()> {
+        Ok(())
+    }
+    fn process_audio(&self, _session_id: Uuid, _audio: Vec<f32>) -> Result<VadResult> {
+        Ok(VadResult {
+            has_speech: true,
+            speech_prob: 1.0,
+            speech_segments: vec![],
+        })
+    }
+    fn is_enabled(&self) -> bool {
+        false
+    }
+    fn remove_session(&self, _session_id: Uuid) {}
+}
+
+#[derive(Debug, Clone)]
+struct VadResult {
+    has_speech: bool,
+    speech_prob: f32,
+    speech_segments: Vec<(f32, f32)>,
+}
+
 use crate::audio_utils::AudioConverter;
 use anyhow::{Context, Result};
 use sherpa_rs::{sherpa_rs_sys, whisper::{WhisperRecognizer, WhisperConfig}};
@@ -137,6 +171,7 @@ impl AsrService {
                             },
                             paraformer: mem::zeroed(),
                             zipformer2_ctc: mem::zeroed(),
+                            nemo_ctc: mem::zeroed(),
                             tokens: tokens.as_ptr(),
                             num_threads: (config.num_threads as i32).max(4),
                             provider: provider.as_ptr(),
@@ -188,6 +223,7 @@ impl AsrService {
                             zipformer2_ctc: sherpa_rs_sys::SherpaOnnxOnlineZipformer2CtcModelConfig {
                                 model: model_path.as_ptr(),
                             },
+                            nemo_ctc: mem::zeroed(),
                             tokens: tokens.as_ptr(),
                             num_threads: (config.num_threads as i32).max(4),
                             provider: provider.as_ptr(),
@@ -403,6 +439,7 @@ impl AsrService {
                         // If VAD fails, fall back to processing all audio
                         VadResult {
                             has_speech: true,
+                            speech_prob: 1.0,
                             speech_segments: Vec::new(),
                         }
                     }

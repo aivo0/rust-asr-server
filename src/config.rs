@@ -6,6 +6,7 @@ use std::path::PathBuf;
 pub struct Config {
     pub bind_address: SocketAddr,
     pub asr: AsrConfig,
+    pub tts: TtsConfig,
     pub audio: AudioConfig,
     pub processing: ProcessingConfig,
     pub vad: VadConfig,
@@ -67,10 +68,49 @@ pub struct VadConfig {
     pub buffer_size_seconds: f32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceModel {
+    pub model_path: PathBuf,
+    pub tokens_path: Option<PathBuf>,
+    pub lexicon_path: Option<PathBuf>,
+    pub data_dir: Option<PathBuf>,
+    pub name: String,
+    pub language_code: String,
+    pub sample_rate: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TtsConfig {
+    pub default_voice: String,
+    pub voices: std::collections::HashMap<String, VoiceModel>,
+    pub provider: String,
+    pub num_threads: usize,
+    pub sample_rate: u32,
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
             bind_address: "127.0.0.1:8081".parse().unwrap(),
+            tts: TtsConfig {
+                default_voice: "et-cv".to_string(),
+                voices: {
+                    let mut voices = std::collections::HashMap::new();
+                    voices.insert("et-cv".to_string(), VoiceModel {
+                        model_path: PathBuf::from("./models/tts/vits-coqui-et-cv/model.onnx"),
+                        tokens_path: Some(PathBuf::from("./models/tts/vits-coqui-et-cv/tokens.txt")),
+                        lexicon_path: None,
+                        data_dir: None,
+                        name: "Estonian (CommonVoice)".to_string(),
+                        language_code: "et".to_string(),
+                        sample_rate: Some(22050),
+                    });
+                    voices
+                },
+                provider: "cpu".to_string(),
+                num_threads: 4,
+                sample_rate: 22050,
+            },
             asr: AsrConfig {
                 default_language: "en".to_string(),
                 models: {
