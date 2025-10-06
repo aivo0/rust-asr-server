@@ -11,6 +11,9 @@ use std::sync::Mutex;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 use std::collections::HashMap;
+use std::process::Command;
+use std::io::Write;
+use tempfile::NamedTempFile;
 
 fn cstring_from_str(s: &str) -> CString {
     CString::new(s).unwrap_or_else(|_| CString::new("").unwrap())
@@ -61,6 +64,12 @@ pub struct OnlineStream {
     stream: *mut sherpa_rs_sys::SherpaOnnxOnlineStream,
 }
 
+impl std::fmt::Debug for OnlineStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "OnlineStream({:p})", self.stream)
+    }
+}
+
 unsafe impl Send for OnlineStream {}
 unsafe impl Sync for OnlineStream {}
 
@@ -94,45 +103,75 @@ impl OfflineRecognizerTrait for WhisperOfflineRecognizer {
 unsafe impl Send for WhisperOfflineRecognizer {}
 unsafe impl Sync for WhisperOfflineRecognizer {}
 
-// Wrapper for NeMo Transducer recognizer
+// Wrapper for NeMo Transducer recognizer using CLI subprocess
 pub struct NemoTransducerRecognizer {
-    recognizer: *const sherpa_rs_sys::SherpaOnnxOfflineRecognizer,
+    encoder_path: String,
+    decoder_path: String,
+    joiner_path: String,
+    tokens_path: String,
+    num_threads: usize,
 }
 
 impl OfflineRecognizerTrait for NemoTransducerRecognizer {
     fn transcribe(&mut self, sample_rate: u32, samples: &[f32]) -> Result<String> {
-        unsafe {
-            let stream = sherpa_rs_sys::SherpaOnnxCreateOfflineStream(self.recognizer);
-            sherpa_rs_sys::SherpaOnnxAcceptWaveformOffline(
-                stream,
-                sample_rate as i32,
-                samples.as_ptr(),
-                samples.len() as i32,
-            );
-            sherpa_rs_sys::SherpaOnnxDecodeOfflineStream(self.recognizer, stream);
-            let result_ptr = sherpa_rs_sys::SherpaOnnxGetOfflineStreamResult(stream);
-            let raw_result = result_ptr.read();
+        // Write audio to temporary WAV file
+        let mut temp_file = NamedTempFile::new()?;
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
 
-            let text = utils::cstr_to_string(raw_result.text as _);
-
-            // Free
-            sherpa_rs_sys::SherpaOnnxDestroyOfflineRecognizerResult(result_ptr);
-            sherpa_rs_sys::SherpaOnnxDestroyOfflineStream(stream);
-            Ok(text)
+        {
+            let mut writer = hound::WavWriter::new(&mut temp_file, spec)?;
+            for &sample in samples {
+                let sample_i16 = (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
+                writer.write_sample(sample_i16)?;
+            }
+            writer.finalize()?;
         }
+
+        // Call sherpa-onnx-offline CLI
+        let output = Command::new("sherpa-onnx-offline")
+            .arg(format!("--encoder={}", self.encoder_path))
+            .arg(format!("--decoder={}", self.decoder_path))
+            .arg(format!("--joiner={}", self.joiner_path))
+            .arg(format!("--tokens={}", self.tokens_path))
+            .arg(format!("--num-threads={}", self.num_threads))
+            .arg("--model-type=nemo_transducer")
+            .arg(temp_file.path())
+            .output()
+            .context("Failed to execute sherpa-onnx-offline")?;
+
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            anyhow::bail!("sherpa-onnx-offline failed: {}", stderr);
+        }
+
+        // sherpa-onnx-offline outputs to stdout
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        // Try stdout first, then stderr
+        let combined = format!("{}{}", stdout, stderr);
+
+        // Extract text from JSON output (format: {"text": "...", ...})
+        if let Some(start) = combined.find(r#""text": ""#) {
+            let text_start = start + r#""text": ""#.len();
+            if let Some(end) = combined[text_start..].find('"') {
+                let text = combined[text_start..text_start + end].to_string();
+                return Ok(text);
+            }
+        }
+
+        warn!("Could not parse text from sherpa-onnx-offline output");
+        Ok(String::new())
     }
 }
 
 unsafe impl Send for NemoTransducerRecognizer {}
 unsafe impl Sync for NemoTransducerRecognizer {}
-
-impl Drop for NemoTransducerRecognizer {
-    fn drop(&mut self) {
-        unsafe {
-            sherpa_rs_sys::SherpaOnnxDestroyOfflineRecognizer(self.recognizer);
-        }
-    }
-}
 
 // Offline recognizer for batch processing
 pub struct OfflineRecognizer {
@@ -149,12 +188,19 @@ impl OfflineRecognizer {
     }
 }
 
+#[derive(Debug)]
+pub enum SessionMode {
+    OnlineStreaming { stream: OnlineStream },
+    OfflineBuffered { buffer_size_seconds: f32 },
+}
+
 pub struct AsrSession {
     pub last_activity: std::time::Instant,
     pub result_sender: mpsc::UnboundedSender<AsrResult>,
     pub accumulated_samples: Vec<f32>,
-    pub stream: Option<OnlineStream>,
+    pub mode: Option<SessionMode>,
     pub language: String,
+    pub model_type: ModelType,
 }
 
 #[derive(Debug, Clone)]
@@ -354,8 +400,6 @@ impl AsrService {
     }
 
     pub fn try_create_offline_nemo_transducer_recognizer(config: &AsrConfig, model: &LanguageModel) -> Result<OfflineRecognizer> {
-        use std::ptr::null;
-
         let encoder_path = model.encoder_path.as_ref()
             .ok_or_else(|| anyhow::anyhow!("Encoder path is required for NeMo transducer models"))?;
         let decoder_path = model.decoder_path.as_ref()
@@ -367,105 +411,18 @@ impl AsrService {
 
         let sample_rate = model.sample_rate.unwrap_or(config.sample_rate);
 
-        // Create C strings for sherpa-onnx FFI
-        let decoder_ptr = cstring_from_str(&decoder_path.to_string_lossy());
-        let encoder_ptr = cstring_from_str(&encoder_path.to_string_lossy());
-        let joiner_ptr = cstring_from_str(&joiner_path.to_string_lossy());
-        let provider_ptr = cstring_from_str(&config.provider);
-        let tokens_ptr = cstring_from_str(&tokens_path.to_string_lossy());
-        let model_type_ptr = cstring_from_str("nemo_transducer");
-        let decoding_method_ptr = cstring_from_str("greedy_search");
-
-        let transducer_config = sherpa_rs_sys::SherpaOnnxOfflineTransducerModelConfig {
-            decoder: decoder_ptr.as_ptr(),
-            encoder: encoder_ptr.as_ptr(),
-            joiner: joiner_ptr.as_ptr(),
-        };
-
-        // Offline model config with model_type set for NeMo transducer
-        let model_config = sherpa_rs_sys::SherpaOnnxOfflineModelConfig {
-            num_threads: config.num_threads as i32,
-            debug: 0,
-            provider: provider_ptr.as_ptr(),
-            transducer: transducer_config,
-            tokens: tokens_ptr.as_ptr(),
-            model_type: model_type_ptr.as_ptr(),
-            // NULLs
-            bpe_vocab: null(),
-            modeling_unit: null(),
-            paraformer: sherpa_rs_sys::SherpaOnnxOfflineParaformerModelConfig { model: null() },
-            tdnn: sherpa_rs_sys::SherpaOnnxOfflineTdnnModelConfig { model: null() },
-            fire_red_asr: sherpa_rs_sys::SherpaOnnxOfflineFireRedAsrModelConfig {
-                encoder: null(),
-                decoder: null(),
-            },
-            telespeech_ctc: null(),
-            nemo_ctc: sherpa_rs_sys::SherpaOnnxOfflineNemoEncDecCtcModelConfig { model: null() },
-            whisper: sherpa_rs_sys::SherpaOnnxOfflineWhisperModelConfig {
-                encoder: null(),
-                decoder: null(),
-                language: null(),
-                task: null(),
-                tail_paddings: 0,
-            },
-            sense_voice: sherpa_rs_sys::SherpaOnnxOfflineSenseVoiceModelConfig {
-                language: null(),
-                model: null(),
-                use_itn: 0,
-            },
-            moonshine: sherpa_rs_sys::SherpaOnnxOfflineMoonshineModelConfig {
-                preprocessor: null(),
-                encoder: null(),
-                uncached_decoder: null(),
-                cached_decoder: null(),
-            },
-            dolphin: sherpa_rs_sys::SherpaOnnxOfflineDolphinModelConfig {
-                model: null(),
-            },
-        };
-
-        // Recognizer config
-        let recognizer_config = sherpa_rs_sys::SherpaOnnxOfflineRecognizerConfig {
-            model_config,
-            decoding_method: decoding_method_ptr.as_ptr(),
-            blank_penalty: 0.0,
-            feat_config: sherpa_rs_sys::SherpaOnnxFeatureConfig {
-                sample_rate: 16000,
-                feature_dim: 80,
-            },
-            hotwords_file: null(),
-            hotwords_score: 0.0,
-            lm_config: sherpa_rs_sys::SherpaOnnxOfflineLMConfig {
-                model: null(),
-                scale: 0.0,
-            },
-            max_active_paths: 4,
-            rule_fars: null(),
-            rule_fsts: null(),
-            hr: sherpa_rs_sys::SherpaOnnxHomophoneReplacerConfig {
-                dict_dir: null(),
-                lexicon: null(),
-                rule_fsts: null(),
-            },
-        };
-
-        let recognizer_ptr = unsafe {
-            sherpa_rs_sys::SherpaOnnxCreateOfflineRecognizer(&recognizer_config)
-        };
-
-        if recognizer_ptr.is_null() {
-            anyhow::bail!("Failed to create NeMo transducer recognizer");
-        }
-
         let nemo_recognizer = NemoTransducerRecognizer {
-            recognizer: recognizer_ptr,
+            encoder_path: encoder_path.to_string_lossy().to_string(),
+            decoder_path: decoder_path.to_string_lossy().to_string(),
+            joiner_path: joiner_path.to_string_lossy().to_string(),
+            tokens_path: tokens_path.to_string_lossy().to_string(),
+            num_threads: config.num_threads,
         };
 
         let recognizer = Box::new(nemo_recognizer);
-
         let audio_converter = AudioConverter::new(sample_rate);
 
-        info!("Successfully created NeMo transducer offline recognizer: {}", model.name);
+        info!("Successfully created NeMo transducer CLI-based offline recognizer: {}", model.name);
         Ok(OfflineRecognizer {
             recognizer,
             audio_converter,
@@ -530,27 +487,45 @@ impl AsrService {
         let session_id = Uuid::new_v4();
         let (result_sender, result_receiver) = mpsc::unbounded_channel();
 
-        // Create persistent stream using assigned recognizer from pool
-        let assigned_recognizer = self.get_recognizer_for_session(session_id);
-        let stream = {
-            let recognizer_guard = assigned_recognizer.lock().unwrap();
-            match recognizer_guard.as_ref() {
-                Some(recognizer) => {
-                    unsafe {
-                        let stream_ptr = sherpa_rs_sys::SherpaOnnxCreateOnlineStream(recognizer.recognizer);
-                        if !stream_ptr.is_null() {
-                            info!("Created persistent stream for session: {} using recognizer pool", session_id);
-                            Some(OnlineStream { stream: stream_ptr as *mut _ })
-                        } else {
-                            warn!("Failed to create stream for session: {}", session_id);
-                            None
+        // Get model info to determine session mode
+        let model = self.config.models.get(language)
+            .ok_or_else(|| anyhow::anyhow!("Language '{}' not found", language))?;
+
+        let mode = match model.model_type {
+            ModelType::Transducer | ModelType::Ctc => {
+                // Online streaming models - create persistent stream
+                let assigned_recognizer = self.get_recognizer_for_session(session_id);
+                let recognizer_guard = assigned_recognizer.lock().unwrap();
+                match recognizer_guard.as_ref() {
+                    Some(recognizer) => {
+                        unsafe {
+                            let stream_ptr = sherpa_rs_sys::SherpaOnnxCreateOnlineStream(recognizer.recognizer);
+                            if !stream_ptr.is_null() {
+                                info!("Created online streaming session for: {} ({})", session_id, model.name);
+                                Some(SessionMode::OnlineStreaming {
+                                    stream: OnlineStream { stream: stream_ptr as *mut _ }
+                                })
+                            } else {
+                                warn!("Failed to create stream for session: {}", session_id);
+                                None
+                            }
                         }
                     }
+                    None => {
+                        info!("No recognizer available in pool - session will run without ASR");
+                        None
+                    }
                 }
-                None => {
-                    info!("No recognizer available in pool - session will run without ASR");
-                    None
-                }
+            }
+            ModelType::Whisper | ModelType::NemoTransducer => {
+                // Offline models - use buffered mode
+                // NemoTransducer (Parakeet) needs longer buffer for reliable language ID
+                let buffer_size = if model.model_type == ModelType::NemoTransducer { 15.0 } else { 10.0 };
+                info!("Created offline buffered session for: {} ({}) - will process every {}s",
+                      session_id, model.name, buffer_size);
+                Some(SessionMode::OfflineBuffered {
+                    buffer_size_seconds: buffer_size,
+                })
             }
         };
 
@@ -558,8 +533,9 @@ impl AsrService {
             last_activity: std::time::Instant::now(),
             result_sender,
             accumulated_samples: Vec::new(),
-            stream,
+            mode,
             language: language.to_string(),
+            model_type: model.model_type.clone(),
         };
 
         // Create VAD session
@@ -569,7 +545,7 @@ impl AsrService {
 
         self.active_sessions.write().await.insert(session_id, session);
 
-        info!("Created ASR session: {}", session_id);
+        info!("Created ASR session: {} for language '{}'", session_id, language);
         Ok((session_id, result_receiver))
     }
 
@@ -590,15 +566,14 @@ impl AsrService {
         info!("Received {} audio samples, total accumulated: {}",
               audio_chunk.data.len(), session.accumulated_samples.len());
 
-        // Check if we have a persistent stream
-        match &session.stream {
-            Some(_) => {
-                // Run VAD on audio first
+        // Handle different session modes
+        match &session.mode {
+            Some(SessionMode::OnlineStreaming { .. }) => {
+                // Online streaming - process immediately
                 let vad_result = match self.vad_service.process_audio(session_id, audio_chunk.data.clone()) {
                     Ok(result) => result,
                     Err(e) => {
                         warn!("VAD processing failed for session {}: {}", session_id, e);
-                        // If VAD fails, fall back to processing all audio
                         VadResult {
                             has_speech: true,
                             speech_segments: Vec::new(),
@@ -606,19 +581,13 @@ impl AsrService {
                     }
                 };
 
-                // Only process with ASR if VAD detected speech or VAD is disabled
                 if vad_result.has_speech || !self.vad_service.is_enabled() {
-                    // Process immediately with each chunk using dedicated Rayon thread pool
                     let samples = audio_chunk.data.clone();
                     let result_sender = session.result_sender.clone();
                     let assigned_recognizer = self.get_recognizer_for_session(session_id);
                     let active_sessions = self.active_sessions.clone();
                     let processing_pool = self._processing_pool.clone();
 
-                    info!("VAD detected speech - Processing {} audio samples for session {} using Rayon pool",
-                          samples.len(), session_id);
-
-                    // Process audio using dedicated Rayon thread pool
                     processing_pool.spawn(move || {
                         if let Err(e) = Self::process_audio_with_persistent_stream_safe(
                             samples,
@@ -630,12 +599,52 @@ impl AsrService {
                             error!("Error in Rayon processing for session {}: {}", session_id, e);
                         }
                     });
-                } else {
-                    info!("VAD detected silence - Skipping ASR processing for session {}", session_id);
+                }
+            }
+            Some(SessionMode::OfflineBuffered { buffer_size_seconds }) => {
+                // Offline buffered - accumulate and process when buffer is full
+                let sample_rate = audio_chunk.sample_rate;
+                let max_samples = (buffer_size_seconds * sample_rate as f32) as usize;
+
+                if session.accumulated_samples.len() >= max_samples {
+                    // Buffer is full - process it
+                    info!("Buffer full ({} samples), processing with offline model for session {}",
+                          session.accumulated_samples.len(), session_id);
+
+                    let samples = session.accumulated_samples.clone();
+                    let language = session.language.clone();
+                    let result_sender = session.result_sender.clone();
+                    let asr_service = self.clone();
+
+                    // Clear the buffer
+                    session.accumulated_samples.clear();
+
+                    // Drop the lock before spawning
+                    drop(sessions);
+
+                    // Process in background
+                    tokio::spawn(async move {
+                        match asr_service.transcribe_offline(samples, &language, None).await {
+                            Ok(text) => {
+                                let result = AsrResult {
+                                    session_id,
+                                    text,
+                                    is_final: false,
+                                    confidence: None,
+                                };
+                                let _ = result_sender.send(result);
+                            }
+                            Err(e) => {
+                                error!("Offline transcription failed for session {}: {}", session_id, e);
+                            }
+                        }
+                    });
+
+                    return Ok(());
                 }
             }
             None => {
-                info!("No stream available for session {} - ASR disabled", session_id);
+                info!("No mode available for session {} - ASR disabled", session_id);
             }
         }
 
@@ -660,8 +669,8 @@ impl AsrService {
                 let sessions = active_sessions.blocking_read();
                 match sessions.get(&session_id) {
                     Some(session) => {
-                        match &session.stream {
-                            Some(stream) => {
+                        match &session.mode {
+                            Some(SessionMode::OnlineStreaming { stream }) => {
                                 unsafe {
                                     let stream_ptr = stream.stream;
                                     if !stream_ptr.is_null() {
@@ -710,8 +719,11 @@ impl AsrService {
                                     }
                                 }
                             }
+                            Some(SessionMode::OfflineBuffered { .. }) => {
+                                "Error: Session is in offline buffered mode, not streaming".to_string()
+                            }
                             None => {
-                                "Error: No stream in session".to_string()
+                                "Error: No mode configured for session".to_string()
                             }
                         }
                     }
@@ -748,6 +760,48 @@ impl AsrService {
 
         if let Some(session) = sessions.get(&session_id) {
             let result_sender = session.result_sender.clone();
+
+            info!("Finalizing session {}", session_id);
+
+            // For offline buffered models, process any remaining samples before finalizing
+            if let Some(SessionMode::OfflineBuffered { .. }) = &session.mode {
+                let accumulated_samples = session.accumulated_samples.clone();
+                info!("Session {} has {} accumulated samples", session_id, accumulated_samples.len());
+
+                if !accumulated_samples.is_empty() {
+                    info!("Processing {} remaining samples before finalization for session {}",
+                          accumulated_samples.len(), session_id);
+
+                    let language = session.language.clone();
+                    let asr_service = self.clone();
+                    let result_sender_clone = result_sender.clone();
+
+                    // Drop the lock before processing
+                    drop(sessions);
+
+                    // Process remaining buffer synchronously
+                    match asr_service.transcribe_offline(accumulated_samples, &language, None).await {
+                        Ok(text) => {
+                            if !text.trim().is_empty() {
+                                info!("Final buffer transcription result: {}", text.trim());
+                                let result = AsrResult {
+                                    session_id,
+                                    text,
+                                    is_final: false,  // Not final yet, [Session Ended] comes next
+                                    confidence: None,
+                                };
+                                let _ = result_sender_clone.send(result);
+                            }
+                        }
+                        Err(e) => {
+                            error!("Failed to process remaining buffer for session {}: {}", session_id, e);
+                        }
+                    }
+
+                    // Re-acquire lock for final cleanup
+                    sessions = self.active_sessions.write().await;
+                }
+            }
 
             // Send final result
             let final_result = AsrResult {

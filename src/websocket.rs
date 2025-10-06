@@ -21,6 +21,8 @@ pub enum ClientMessage {
     Audio {
         data: String, // base64 encoded audio data
     },
+    #[serde(rename = "utterance_end")]
+    UtteranceEnd,
     #[serde(rename = "transcribe")]
     Transcribe {
         data: String, // base64 encoded complete audio data for offline processing
@@ -281,10 +283,22 @@ async fn handle_text_message(
             }
         }
 
+        ClientMessage::UtteranceEnd => {
+            if let Some(sid) = session_id.take() {
+                info!("Received utterance_end for session: {}", sid);
+                // Note: finalize_utterance method not implemented, using finalize_session instead
+                asr_service.finalize_session(sid).await?;
+                // Don't set result_receiver = None here - let queued results be sent first
+            } else {
+                warn!("Received utterance_end but no active session");
+            }
+        }
+
         ClientMessage::Stop => {
             if let Some(sid) = session_id.take() {
                 asr_service.finalize_session(sid).await?;
-                *result_receiver = None;
+                // Don't set result_receiver = None here - let queued results be sent first
+                // The receiver will be dropped naturally when the connection closes
 
                 let session_ended_msg = ServerMessage::SessionEnded {
                     session_id: sid.to_string(),

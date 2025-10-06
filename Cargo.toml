@@ -18,7 +18,7 @@ tokio-tungstenite = "0.21"
 futures-util = "0.3"
 
 # ASR and audio processing
-sherpa-rs = { git = "https://github.com/thewh1teagle/sherpa-rs.git", features = ["download-binaries", "sys"] }
+sherpa-rs = { git = "https://github.com/thewh1teagle/sherpa-rs.git", branch = "update-sherpa-v1.15.5", features = ["download-binaries", "sys"] }
 hound = "3.5"
 
 # Audio format conversion and processing
@@ -50,3 +50,11 @@ fastrand = "2.0"
 [[bin]]
 name = "ws_performance_test"
 path = "tests/ws_performance_test.rs"
+
+[[bin]]
+name = "test_parakeet_init"
+path = "test_parakeet_init.rs"
+
+[[bin]]
+name = "test_parakeet_cli"
+path = "test_parakeet_cli.rs"

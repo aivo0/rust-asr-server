@@ -17,7 +17,8 @@ This server follows the optimal pattern for streaming ASR:
 - 📡 **WebSocket Streaming**: Real-time audio streaming and transcription results
 - 🎯 **Sherpa-ONNX Integration**: Real sherpa-onnx with Estonian-English streaming zipformer model
 - 🎙️ **Whisper Support**: OpenAI Whisper Large-v3 and Turbo models for offline transcription
-- 🌍 **Multi-Language**: Estonian, English, Russian, and Ukrainian language support
+- 🎯 **Parakeet TDT Support**: NVIDIA Parakeet TDT 0.6B-v3 model for 25 European languages
+- 🌍 **Multi-Language**: Estonian, English, Russian, Ukrainian, and 21 more European languages
 - 🎵 **Multi-Format Audio**: Support for Opus, FLAC, WAV, MP3, and AAC audio formats
 - 🛡️ **Safe & Fast**: Built with Rust for memory safety and performance
 - 🌍 **Production Ready**: Successfully bypassed sherpa-rs build issues using git dependency

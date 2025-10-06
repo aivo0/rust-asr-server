@@ -1,0 +1,54 @@
+bind_address = "127.0.0.1:8081"
+
+[asr]
+default_language = "et"
+provider = "cpu"
+num_threads = 4
+sample_rate = 16000
+
+[asr.models.et]
+model_path = "./models/streaming-zipformer-large.et-en/encoder.onnx"
+tokens_path = "./models/streaming-zipformer-large.et-en/tokens.txt"
+name = "Estonian/English Zipformer"
+language_code = "et"
+model_type = "Transducer"
+
+[asr.models.en]
+model_path = "./models/streaming-zipformer-en-2023-06-26/encoder-epoch-99-avg-1-chunk-16-left-128.onnx"
+tokens_path = "./models/streaming-zipformer-en-2023-06-26/tokens.txt"
+bpe_path = "./models/streaming-zipformer-en-2023-06-26/bpe.model"
+name = "English Zipformer"
+language_code = "en"
+model_type = "Transducer"
+
+[asr.models.parakeet_tdt_v3]
+model_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/encoder.int8.onnx"
+tokens_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/tokens.txt"
+encoder_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/encoder.int8.onnx"
+decoder_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/decoder.int8.onnx"
+joiner_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/joiner.int8.onnx"
+name = "Parakeet TDT v3 (25 European languages)"
+language_code = "auto"
+model_type = "NemoTransducer"
+sample_rate = 16000
+
+[audio]
+buffer_size = 8192
+max_chunk_size = 4096
+silence_threshold = 0.01
+min_speech_duration_ms = 500
+
+[processing]
+max_concurrent_sessions = 100
+processing_threads = 4
+session_timeout_seconds = 300
+
+[vad]
+enabled = false
+model_path = "./models/silero_vad.onnx"
+threshold = 0.5
+min_silence_duration = 0.3
+min_speech_duration = 0.2
+max_speech_duration = 20.0
+window_size = 512
+buffer_size_seconds = 30.0
