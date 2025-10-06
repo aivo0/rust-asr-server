@@ -1569,8 +1569,8 @@ dependencies = [
 
 [[package]]
 name = "sherpa-rs"
-version = "0.6.6"
-source = "git+https://github.com/thewh1teagle/sherpa-rs.git?branch=update-sherpa-v1.15.5#cbe7584c03c042baa6d4edb02bf08db83921b919"
+version = "0.6.7"
+source = "git+https://github.com/thewh1teagle/sherpa-rs.git?rev=6b17eb37#6b17eb373733dc6f59a51b69c04d735e9bb45537"
 dependencies = [
  "eyre",
  "hound",
@@ -1580,8 +1580,8 @@ dependencies = [
 
 [[package]]
 name = "sherpa-rs-sys"
-version = "0.6.6"
-source = "git+https://github.com/thewh1teagle/sherpa-rs.git?branch=update-sherpa-v1.15.5#cbe7584c03c042baa6d4edb02bf08db83921b919"
+version = "0.6.7"
+source = "git+https://github.com/thewh1teagle/sherpa-rs.git?rev=6b17eb37#6b17eb373733dc6f59a51b69c04d735e9bb45537"
 dependencies = [
  "bindgen",
  "bzip2",
