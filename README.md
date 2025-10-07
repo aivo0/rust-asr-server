@@ -25,6 +25,25 @@ This server follows the optimal pattern for streaming ASR:
 
 ## Quick Start
 
+### Prerequisites
+
+1. **Install sherpa-onnx CLI tools** (required for Parakeet TDT model):
+   ```bash
+   # Download latest sherpa-onnx
+   wget https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.14/sherpa-onnx-v1.12.14-linux-x64-static.tar.bz2
+   tar xf sherpa-onnx-v1.12.14-linux-x64-static.tar.bz2
+
+   # Install to user bin (no sudo required)
+   cp sherpa-onnx-v1.12.14-linux-x64-static/bin/sherpa-onnx-offline ~/.cargo/bin/
+
+   # Or install system-wide (requires sudo)
+   sudo cp sherpa-onnx-v1.12.14-linux-x64-static/bin/sherpa-onnx-offline /usr/local/bin/
+   ```
+
+   **Note:** The Parakeet TDT model (25 European languages) requires the `sherpa-onnx-offline` CLI binary. Estonian and English streaming models work without this.
+
+### Running the Server
+
 1. **Start the server:**
    ```bash
    cargo run
