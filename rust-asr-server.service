@@ -8,6 +8,7 @@ User=aivo
 WorkingDirectory=/slurm-share/aivo/rust-asr-server
 Environment="RUST_LOG=info"
 Environment="SHERPA_SKIP_CHECKSUM=1"
+Environment="LD_LIBRARY_PATH=/slurm-share/aivo/rust-asr-server/target/release"
 ExecStart=/home/aivo/.cargo/bin/cargo run --bin rust-asr-server --release
 Restart=always
 RestartSec=10
