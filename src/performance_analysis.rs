@@ -100,7 +100,7 @@ impl PerformanceAnalyzer {
         &mut self,
         model_key: &str,
         model: &LanguageModel,
-        asr_config: &AsrConfig,
+        _asr_config: &AsrConfig,
         test_audio_path: &Path,
     ) -> Result<ModelPerformanceProfile> {
         info!("Starting performance benchmark for model: {}", model.name);
@@ -205,7 +205,7 @@ impl PerformanceAnalyzer {
         }
     }
 
-    fn determine_use_case(rtf: f32, model_type: &ModelType) -> String {
+    fn determine_use_case(rtf: f32, _model_type: &ModelType) -> String {
         if rtf < 0.2 {
             "Excellent for real-time streaming with low latency".to_string()
         } else if rtf < 0.5 {

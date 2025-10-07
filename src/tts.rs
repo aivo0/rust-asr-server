@@ -1,6 +1,6 @@
 use crate::config::{Config, TtsConfig, VoiceModel};
 use anyhow::Result;
-use sherpa_rs::tts::{VitsTts, VitsTtsConfig, CommonTtsConfig, TtsAudio};
+use sherpa_rs::tts::{VitsTts, VitsTtsConfig, CommonTtsConfig};
 use sherpa_rs::OnnxConfig;
 use std::sync::Arc;
 use tokio::sync::{mpsc, RwLock};
@@ -176,7 +176,7 @@ impl TtsService {
         session_id: Uuid,
         result_sender: mpsc::UnboundedSender<TtsResult>,
         assigned_tts: Arc<Mutex<Option<VitsTts>>>,
-        sample_rate: u32,
+        _sample_rate: u32,
     ) -> Result<()> {
         info!("synthesize_safe called for session {}", session_id);
 

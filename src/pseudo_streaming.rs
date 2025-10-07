@@ -4,7 +4,6 @@
 
 use crate::config::{AsrConfig, LanguageModel};
 use crate::asr::OfflineRecognizer;
-use crate::audio_utils::AudioConverter;
 use anyhow::Result;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -54,6 +53,7 @@ pub struct StreamingResult {
 
 pub struct PseudoStreamingProcessor {
     config: PseudoStreamingConfig,
+    #[allow(dead_code)]
     recognizer: OfflineRecognizer,
     audio_buffer: VecDeque<f32>,
     sample_rate: u32,
@@ -65,6 +65,7 @@ pub struct PseudoStreamingProcessor {
 
 struct SilenceDetector {
     threshold: f32,
+    #[allow(dead_code)]
     window_size: usize,
     silence_samples: usize,
     required_silence_samples: usize,

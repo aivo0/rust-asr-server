@@ -1,10 +1,9 @@
 // Benchmarking module for comparing Whisper models performance
 use crate::audio_utils::AudioConverter;
 use crate::config::{Config, LanguageModel, ModelType};
-use crate::asr::AsrService;
 use anyhow::Result;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tracing::{info, warn, error};
 
 #[derive(Debug, Clone)]
@@ -132,7 +131,7 @@ impl WhisperBenchmark {
 
         // Load and convert audio file
         info!("Loading audio file: {}", audio_file_path.display());
-        let start_load = Instant::now();
+        let _start_load = Instant::now();
 
         // For now, we'll estimate audio duration by file size (rough approximation)
         // In a real implementation, we'd decode the audio to get exact duration

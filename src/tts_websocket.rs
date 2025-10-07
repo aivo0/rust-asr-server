@@ -189,7 +189,7 @@ async fn handle_tts_text_message(
                 return Err(anyhow::anyhow!("No active TTS session"));
             }
 
-            let start_time = std::time::Instant::now();
+            let _start_time = std::time::Instant::now();
 
             let request = SynthesisRequest {
                 text: text.clone(),

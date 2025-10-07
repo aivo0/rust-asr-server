@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 // Dummy types for VAD (disabled due to sherpa-rs update)
 struct Vad;
+#[allow(dead_code)]
 struct SherpaVadConfig {
     model: String,
     threshold: f32,

@@ -8,6 +8,7 @@ impl VadService {
     fn new<T>(_config: &T) -> Result<Self> {
         Ok(VadService)
     }
+    #[allow(dead_code)]
     fn is_speech(&self, _audio: &[f32]) -> bool {
         true  // Always return true (no VAD)
     }
@@ -28,6 +29,7 @@ impl VadService {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 struct VadResult {
     has_speech: bool,
     speech_prob: f32,
@@ -38,7 +40,7 @@ use crate::audio_utils::AudioConverter;
 use anyhow::{Context, Result};
 use sherpa_rs::{sherpa_rs_sys, whisper::{WhisperRecognizer, WhisperConfig}};
 use std::sync::Arc;
-use std::ffi::{CString, CStr};
+use std::ffi::CString;
 use std::mem;
 use tokio::sync::{mpsc, RwLock};
 use std::sync::Mutex;
@@ -46,7 +48,6 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 use std::collections::HashMap;
 use std::process::Command;
-use std::io::Write;
 use tempfile::NamedTempFile;
 
 fn cstring_from_str(s: &str) -> CString {
@@ -56,6 +57,7 @@ fn cstring_from_str(s: &str) -> CString {
 mod utils {
     use std::ffi::CStr;
 
+    #[allow(dead_code)]
     pub fn cstr_to_string(ptr: *const i8) -> String {
         if ptr.is_null() {
             return String::new();
@@ -210,6 +212,7 @@ unsafe impl Sync for NemoTransducerRecognizer {}
 // Offline recognizer for batch processing
 pub struct OfflineRecognizer {
     recognizer: Box<dyn OfflineRecognizerTrait>,
+    #[allow(dead_code)]
     audio_converter: AudioConverter,
 }
 

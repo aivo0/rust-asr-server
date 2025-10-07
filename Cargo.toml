@@ -48,10 +48,6 @@ chrono = { version = "0.4", features = ["serde"] }
 fastrand = "2.0"
 
 [[bin]]
-name = "ws_performance_test"
-path = "tests/ws_performance_test.rs"
-
-[[bin]]
 name = "test_parakeet_init"
 path = "test_parakeet_init.rs"
 
