@@ -911,6 +911,9 @@ impl AsrService {
         Ok(text)
     }
 
+    pub fn get_processing_pool(&self) -> Arc<rayon::ThreadPool> {
+        self._processing_pool.clone()
+    }
 
 }
 

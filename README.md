@@ -121,13 +121,76 @@ For batch transcription of audio files using Whisper models:
 
 ## Model Setup
 
-### Streaming Models (Online Recognition)
+**IMPORTANT:** ASR models are NOT included in this repository and must be downloaded separately.
 
-The server uses the Estonian-English streaming zipformer model from HuggingFace:
+### Quick Setup
 
-```bash
-# Model is automatically downloaded to:
-# ./models/streaming-zipformer-large.et-en/
+1. **Download TTS models** (included in Git LFS):
+   ```bash
+   git lfs install
+   git lfs pull
+   ```
+
+2. **Download ASR models** (must be obtained separately):
+
+   The following models are required but NOT included in the repository:
+
+   #### Estonian-English Streaming Model
+   ```bash
+   # Download Estonian-English zipformer model
+   # This model must be obtained from TalTechNLP or other sources
+   # Place files in: models/streaming-zipformer-large.et-en/
+   # Required files: encoder.onnx, decoder.onnx, joiner.onnx, tokens.txt
+   ```
+
+   #### English Streaming Model
+   ```bash
+   # Download English zipformer model from sherpa-onnx releases
+   wget https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2
+   tar xvf sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2
+   mv sherpa-onnx-streaming-zipformer-en-2023-06-26 models/streaming-zipformer-en-2023-06-26
+   ```
+
+   #### Parakeet TDT v3 (25 European Languages)
+   ```bash
+   # Download Parakeet TDT model
+   wget https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2
+   tar xvf sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2
+   mv sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8 models/
+   ```
+
+### Included Models (Git LFS)
+
+The following models ARE included via Git LFS:
+
+- **TTS Model**: Estonian TTS (`models/tts/vits-coqui-et-cv/model.onnx`)
+- **VAD Model**: Silero VAD (`models/silero_vad.onnx`) - currently disabled
+
+### Model Directory Structure
+
+After setup, your models directory should look like:
+
+```
+models/
+├── streaming-zipformer-large.et-en/          # Estonian-English (obtain separately)
+│   ├── encoder.onnx
+│   ├── decoder.onnx
+│   ├── joiner.onnx
+│   └── tokens.txt
+├── streaming-zipformer-en-2023-06-26/        # English (download from sherpa-onnx)
+│   ├── encoder-epoch-99-avg-1-chunk-16-left-128.onnx
+│   ├── tokens.txt
+│   └── bpe.model
+├── sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/  # Parakeet (download from sherpa-onnx)
+│   ├── encoder.int8.onnx
+│   ├── decoder.int8.onnx
+│   ├── joiner.int8.onnx
+│   └── tokens.txt
+├── tts/
+│   └── vits-coqui-et-cv/                     # Estonian TTS (Git LFS)
+│       ├── model.onnx
+│       └── tokens.txt
+└── silero_vad.onnx                           # VAD (Git LFS)
 ```
 
 ### Whisper Models (Offline Recognition)

@@ -1,10 +1,45 @@
 use crate::config::VadConfig;
 use anyhow::Result;
-use sherpa_rs::vad::{Vad, VadConfig as SherpaVadConfig, SpeechSegment};
+// VAD temporarily disabled due to sherpa-rs update - using dummy implementation
+// use sherpa_rs::vad::{Vad, VadConfig as SherpaVadConfig, SpeechSegment};
 use std::sync::{Arc, Mutex};
 use tracing::info;
 use uuid::Uuid;
 use std::collections::HashMap;
+
+// Dummy types for VAD (disabled due to sherpa-rs update)
+struct Vad;
+struct SherpaVadConfig {
+    model: String,
+    threshold: f32,
+    min_silence_duration: f32,
+    min_speech_duration: f32,
+    max_speech_duration: f32,
+    window_size: i32,
+    sample_rate: i32,
+    provider: Option<String>,
+    num_threads: Option<i32>,
+    debug: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct SpeechSegment {
+    pub start: f32,
+    pub end: f32,
+}
+
+impl Vad {
+    fn new(_config: SherpaVadConfig, _buffer_size: f32) -> Result<Self> {
+        Ok(Vad)
+    }
+    fn accept_waveform(&mut self, _samples: Vec<f32>) {}
+    fn is_speech(&self) -> bool { true }
+    fn is_empty(&self) -> bool { true }
+    fn front(&self) -> SpeechSegment { SpeechSegment { start: 0.0, end: 0.0 } }
+    fn pop(&mut self) {}
+    fn flush(&mut self) {}
+    fn clear(&mut self) {}
+}
 
 #[derive(Clone)]
 pub struct VadService {

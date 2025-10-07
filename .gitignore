@@ -34,5 +34,7 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.temp
-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/
 *.tar.bz2
+
+# Extracted model directories (temporary)
+sherpa-onnx-streaming-zipformer-en-2023-06-26/

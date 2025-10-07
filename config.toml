@@ -1,5 +1,18 @@
 bind_address = "127.0.0.1:8081"
 
+[tts]
+default_voice = "et-cv"
+provider = "cpu"
+num_threads = 4
+sample_rate = 22050
+
+[tts.voices.et-cv]
+model_path = "./models/tts/vits-coqui-et-cv/model.onnx"
+tokens_path = "./models/tts/vits-coqui-et-cv/tokens.txt"
+name = "Estonian (CommonVoice)"
+language_code = "et"
+sample_rate = 22050
+
 [asr]
 default_language = "et"
 provider = "cpu"
