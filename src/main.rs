@@ -56,6 +56,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let app = Router::new()
+        .route("/ws", get(asr_websocket_handler))
         .route("/asr/v2", get(asr_websocket_handler))
         .route("/asr/v2/tts", get(tts_websocket_handler))
         .layer(
