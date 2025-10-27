@@ -38,6 +38,15 @@ Thumbs.db
 
 # Test audio output files
 output_tts*.wav
+test_audio*.wav
 
-# Extracted model directories (temporary)
-sherpa-onnx-streaming-zipformer-en-2023-06-26/
+# Benchmark output files
+*benchmark_output.txt
+*benchmark_result.txt
+
+# Model directories (downloaded models)
+models/sherpa-onnx-*/
+models/whisper-*/
+
+# Temporary Python scripts in model directories
+models/**/*.py
