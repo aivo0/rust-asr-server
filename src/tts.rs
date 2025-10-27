@@ -192,7 +192,9 @@ impl TtsService {
                 let audio_data = generated_audio.samples;
                 let generated_sample_rate = generated_audio.sample_rate;
 
-                info!("Generated {} audio samples at {}Hz", audio_data.len(), generated_sample_rate);
+                // Debug: Check actual sample values
+                let max_sample = audio_data.iter().fold(0.0f32, |max, &val| max.max(val.abs()));
+                info!("Generated {} audio samples at {}Hz, max_sample: {}", audio_data.len(), generated_sample_rate, max_sample);
 
                 let result = TtsResult {
                     session_id,

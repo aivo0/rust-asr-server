@@ -36,5 +36,8 @@ Thumbs.db
 *.temp
 *.tar.bz2
 
+# Test audio output files
+output_tts*.wav
+
 # Extracted model directories (temporary)
 sherpa-onnx-streaming-zipformer-en-2023-06-26/
