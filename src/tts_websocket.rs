@@ -250,9 +250,19 @@ async fn send_tts_audio_message(
     use base64::Engine;
 
     // Convert f32 samples to i16 PCM
+    // Model outputs in ±1.0 range, map to ±32768 (sherpa-onnx standard)
     let pcm_samples: Vec<i16> = result.audio_data.iter()
-        .map(|&sample| (sample.clamp(-1.0, 1.0) * 32767.0) as i16)
+        .map(|&sample| {
+            let scaled = sample * 32768.0;
+            scaled.clamp(-32768.0, 32767.0) as i16
+        })
         .collect();
+
+    // Debug: Log sample values for troubleshooting
+    let max_pcm = pcm_samples.iter().fold(0i16, |max, &val| max.max(val.abs()));
+    debug!("F32 first 10 samples: {:?}", &result.audio_data[..10.min(result.audio_data.len())]);
+    debug!("I16 first 10 samples: {:?}", &pcm_samples[..10.min(pcm_samples.len())]);
+    debug!("Converted to i16 PCM: {} samples, max_pcm: {}", pcm_samples.len(), max_pcm);
 
     // Convert to bytes
     let audio_bytes: Vec<u8> = pcm_samples.iter()

@@ -54,9 +54,13 @@ fn main() -> Result<()> {
     let samples = &audio.samples;
     let sample_rate = audio.sample_rate;
 
+    // Debug: Check sample values
+    let max_f32 = samples.iter().fold(0.0f32, |max, &val| max.max(val.abs()));
     println!("Generated {} samples at {}Hz in {:.2}s",
              samples.len(), sample_rate, duration.as_secs_f32());
     println!("Audio duration: {:.2}s", samples.len() as f32 / sample_rate as f32);
+    println!("Max F32 sample value: {}", max_f32);
+    println!("First 10 F32 samples: {:?}", &samples[..10.min(samples.len())]);
 
     // Save to WAV file
     let output_file = "output_tts.wav";
@@ -71,8 +75,9 @@ fn main() -> Result<()> {
 
     let mut writer = hound::WavWriter::create(output_file, spec)?;
 
+    // Use sherpa-onnx standard conversion factor (32768, not 32767)
     for &sample in samples {
-        let sample_i16 = (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
+        let sample_i16 = (sample.clamp(-1.0, 1.0) * 32768.0) as i16;
         writer.write_sample(sample_i16)?;
     }
 

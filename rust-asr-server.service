@@ -6,7 +6,7 @@ After=network.target
 Type=simple
 User=aiolev
 WorkingDirectory=/slurm-share/aivo/rust-asr-server
-Environment="RUST_LOG=error"
+Environment="RUST_LOG=warn"
 Environment="SHERPA_SKIP_CHECKSUM=1"
 Environment="LD_LIBRARY_PATH=/slurm-share/aivo/rust-asr-server/target/release"
 ExecStart=/home/aiolev/.cargo/bin/cargo run --bin rust-asr-server --release

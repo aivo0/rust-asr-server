@@ -74,7 +74,7 @@ mod utils {
 pub struct AsrService {
     config: Arc<AsrConfig>,
     active_sessions: Arc<RwLock<HashMap<Uuid, AsrSession>>>,
-    recognizer_pool: Arc<Vec<Arc<Mutex<Option<OnlineRecognizer>>>>>,
+    recognizer_pools: Arc<HashMap<String, Vec<Arc<Mutex<Option<OnlineRecognizer>>>>>>,
     _processing_pool: Arc<rayon::ThreadPool>,
     vad_service: VadService,
 }
@@ -255,11 +255,14 @@ pub struct AudioChunk {
 }
 
 impl AsrService {
-    fn get_recognizer_for_session(&self, session_id: Uuid) -> Arc<Mutex<Option<OnlineRecognizer>>> {
+    fn get_recognizer_for_session(&self, session_id: Uuid, language: &str) -> Option<Arc<Mutex<Option<OnlineRecognizer>>>> {
+        // Get the pool for the specified language
+        let pool = self.recognizer_pools.get(language)?;
+
         // Use session_id hash to consistently map sessions to recognizers
         let session_hash = session_id.as_u128() as usize;
-        let recognizer_index = session_hash % self.recognizer_pool.len();
-        self.recognizer_pool[recognizer_index].clone()
+        let recognizer_index = session_hash % pool.len();
+        Some(pool[recognizer_index].clone())
     }
 
     fn try_create_online_recognizer(config: &AsrConfig, model: &LanguageModel) -> Result<OnlineRecognizer> {
@@ -483,32 +486,38 @@ impl AsrService {
             .build()
             .context("Failed to create processing thread pool")?;
 
-        // Create a pool of recognizers (one per processing thread)
+        // Create pools of recognizers for all streaming languages (Transducer/CTC)
         let num_recognizers = config.processing.processing_threads;
-        let mut recognizer_pool = Vec::with_capacity(num_recognizers);
+        let mut recognizer_pools: HashMap<String, Vec<Arc<Mutex<Option<OnlineRecognizer>>>>> = HashMap::new();
 
-        // Create recognizers using the default language model
-        let default_model = config.asr.models.get(&config.asr.default_language)
-            .ok_or_else(|| anyhow::anyhow!("Default language model '{}' not found", config.asr.default_language))?;
+        // Iterate through all configured models and create pools for streaming types
+        for (lang_code, model) in &config.asr.models {
+            if matches!(model.model_type, ModelType::Transducer | ModelType::Ctc) {
+                info!("Initializing recognizer pool for language '{}' ({})", lang_code, model.name);
+                let mut pool = Vec::with_capacity(num_recognizers);
 
-        for i in 0..num_recognizers {
-            let recognizer = match Self::try_create_online_recognizer(&config.asr, default_model) {
-                Ok(rec) => {
-                    info!("Created recognizer {} of {} for language '{}'", i + 1, num_recognizers, config.asr.default_language);
-                    Some(rec)
+                for i in 0..num_recognizers {
+                    let recognizer = match Self::try_create_online_recognizer(&config.asr, model) {
+                        Ok(rec) => {
+                            info!("Created recognizer {} of {} for language '{}'", i + 1, num_recognizers, lang_code);
+                            Some(rec)
+                        }
+                        Err(e) => {
+                            warn!("Failed to create recognizer {} for language '{}': {}. This worker will be disabled.", i + 1, lang_code, e);
+                            None
+                        }
+                    };
+                    pool.push(Arc::new(Mutex::new(recognizer)));
                 }
-                Err(e) => {
-                    warn!("Failed to create recognizer {}: {}. This worker will be disabled.", i + 1, e);
-                    None
-                }
-            };
-            recognizer_pool.push(Arc::new(Mutex::new(recognizer)));
+
+                recognizer_pools.insert(lang_code.clone(), pool);
+            }
         }
 
         let service = Self {
             config: Arc::new(config.asr.clone()),
             active_sessions: Arc::new(RwLock::new(HashMap::new())),
-            recognizer_pool: Arc::new(recognizer_pool),
+            recognizer_pools: Arc::new(recognizer_pools),
             _processing_pool: Arc::new(processing_pool),
             vad_service,
         };
@@ -533,25 +542,32 @@ impl AsrService {
         let mode = match model.model_type {
             ModelType::Transducer | ModelType::Ctc => {
                 // Online streaming models - create persistent stream
-                let assigned_recognizer = self.get_recognizer_for_session(session_id);
-                let recognizer_guard = assigned_recognizer.lock().unwrap();
-                match recognizer_guard.as_ref() {
-                    Some(recognizer) => {
-                        unsafe {
-                            let stream_ptr = sherpa_rs_sys::SherpaOnnxCreateOnlineStream(recognizer.recognizer);
-                            if !stream_ptr.is_null() {
-                                info!("Created online streaming session for: {} ({})", session_id, model.name);
-                                Some(SessionMode::OnlineStreaming {
-                                    stream: OnlineStream { stream: stream_ptr as *mut _ }
-                                })
-                            } else {
-                                warn!("Failed to create stream for session: {}", session_id);
+                match self.get_recognizer_for_session(session_id, language) {
+                    Some(assigned_recognizer) => {
+                        let recognizer_guard = assigned_recognizer.lock().unwrap();
+                        match recognizer_guard.as_ref() {
+                            Some(recognizer) => {
+                                unsafe {
+                                    let stream_ptr = sherpa_rs_sys::SherpaOnnxCreateOnlineStream(recognizer.recognizer);
+                                    if !stream_ptr.is_null() {
+                                        info!("Created online streaming session for: {} ({}) with language '{}'", session_id, model.name, language);
+                                        Some(SessionMode::OnlineStreaming {
+                                            stream: OnlineStream { stream: stream_ptr as *mut _ }
+                                        })
+                                    } else {
+                                        warn!("Failed to create stream for session: {}", session_id);
+                                        None
+                                    }
+                                }
+                            }
+                            None => {
+                                info!("No recognizer available in pool for language '{}' - session will run without ASR", language);
                                 None
                             }
                         }
                     }
                     None => {
-                        info!("No recognizer available in pool - session will run without ASR");
+                        warn!("No recognizer pool found for language '{}' - session will run without ASR", language);
                         None
                     }
                 }
@@ -624,7 +640,14 @@ impl AsrService {
                 if vad_result.has_speech || !self.vad_service.is_enabled() {
                     let samples = audio_chunk.data.clone();
                     let result_sender = session.result_sender.clone();
-                    let assigned_recognizer = self.get_recognizer_for_session(session_id);
+                    let language = session.language.clone();
+                    let assigned_recognizer = match self.get_recognizer_for_session(session_id, &language) {
+                        Some(recognizer) => recognizer,
+                        None => {
+                            warn!("No recognizer available for language '{}' in session {}", language, session_id);
+                            return Ok(());
+                        }
+                    };
                     let active_sessions = self.active_sessions.clone();
                     let processing_pool = self._processing_pool.clone();
 
