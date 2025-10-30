@@ -5,7 +5,7 @@ use sherpa_rs::OnnxConfig;
 use std::sync::Arc;
 use tokio::sync::{mpsc, RwLock};
 use std::sync::Mutex;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 use std::collections::HashMap;
 
@@ -153,7 +153,7 @@ impl TtsService {
         let text = request.text.clone();
         let sample_rate = self.config.sample_rate;
 
-        info!("Synthesizing text for session {}: {} characters", session_id, text.len());
+        debug!("Synthesizing text for session {}: {} characters", session_id, text.len());
 
         // Process synthesis using dedicated Rayon thread pool
         processing_pool.spawn(move || {
@@ -178,13 +178,13 @@ impl TtsService {
         assigned_tts: Arc<Mutex<Option<VitsTts>>>,
         _sample_rate: u32,
     ) -> Result<()> {
-        info!("synthesize_safe called for session {}", session_id);
+        debug!("synthesize_safe called for session {}", session_id);
 
         let mut tts_guard = assigned_tts.lock().unwrap();
 
         match tts_guard.as_mut() {
             Some(tts) => {
-                info!("Generating audio for text: '{}'", text);
+                debug!("Generating audio for text (length: {})", text.len());
 
                 let generated_audio = tts.create(&text, 0, 1.0)
                     .map_err(|e| anyhow::anyhow!("TTS generation failed: {}", e))?;
@@ -192,7 +192,7 @@ impl TtsService {
                 let audio_data = generated_audio.samples;
                 let generated_sample_rate = generated_audio.sample_rate;
 
-                info!("Generated {} audio samples at {}Hz", audio_data.len(), generated_sample_rate);
+                debug!("Generated {} audio samples at {}Hz", audio_data.len(), generated_sample_rate);
 
                 let result = TtsResult {
                     session_id,

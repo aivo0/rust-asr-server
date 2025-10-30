@@ -44,7 +44,7 @@ use std::ffi::CString;
 use std::mem;
 use tokio::sync::{mpsc, RwLock};
 use std::sync::Mutex;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 use std::collections::HashMap;
 use std::process::Command;
@@ -602,8 +602,8 @@ impl AsrService {
         session.last_activity = std::time::Instant::now();
         session.accumulated_samples.extend_from_slice(&audio_chunk.data);
 
-        info!("Received {} audio samples, total accumulated: {}",
-              audio_chunk.data.len(), session.accumulated_samples.len());
+        debug!("Received {} audio samples, total accumulated: {}",
+               audio_chunk.data.len(), session.accumulated_samples.len());
 
         // Handle different session modes
         match &session.mode {
@@ -648,8 +648,8 @@ impl AsrService {
 
                 if session.accumulated_samples.len() >= max_samples {
                     // Buffer is full - process it
-                    info!("Buffer full ({} samples), processing with offline model for session {}",
-                          session.accumulated_samples.len(), session_id);
+                    debug!("Buffer full ({} samples), processing with offline model for session {}",
+                           session.accumulated_samples.len(), session_id);
 
                     let samples = session.accumulated_samples.clone();
                     let language = session.language.clone();
@@ -698,8 +698,8 @@ impl AsrService {
         assigned_recognizer: Arc<Mutex<Option<OnlineRecognizer>>>,
         active_sessions: Arc<RwLock<HashMap<Uuid, AsrSession>>>,
     ) -> Result<()> {
-        info!("process_audio_with_persistent_stream_safe called with {} samples for session {}",
-              samples.len(), session_id);
+        debug!("process_audio_with_persistent_stream_safe called with {} samples for session {}",
+               samples.len(), session_id);
 
         let recognizer_guard = assigned_recognizer.lock().unwrap();
 
@@ -714,7 +714,7 @@ impl AsrService {
                                 unsafe {
                                     let stream_ptr = stream.stream;
                                     if !stream_ptr.is_null() {
-                                        info!("Feeding {} samples to persistent stream", samples.len());
+                                        debug!("Feeding {} samples to persistent stream", samples.len());
                                         sherpa_rs_sys::SherpaOnnxOnlineStreamAcceptWaveform(
                                             stream_ptr,
                                             16000,
@@ -724,14 +724,14 @@ impl AsrService {
 
                                         // Check if stream is ready before decoding
                                         let is_ready = sherpa_rs_sys::SherpaOnnxIsOnlineStreamReady(rec.recognizer, stream_ptr) != 0;
-                                        info!("Stream ready: {}", is_ready);
+                                        debug!("Stream ready: {}", is_ready);
 
                                         if is_ready {
-                                            info!("Decoding persistent stream");
+                                            debug!("Decoding persistent stream");
                                             sherpa_rs_sys::SherpaOnnxDecodeOnlineStream(rec.recognizer, stream_ptr);
                                         }
 
-                                        info!("Getting result from persistent stream");
+                                        debug!("Getting result from persistent stream");
                                         let result = sherpa_rs_sys::SherpaOnnxGetOnlineStreamResult(rec.recognizer, stream_ptr);
                                         let text = if !result.is_null() {
                                             let text_ptr = (*result).text;
@@ -739,14 +739,14 @@ impl AsrService {
                                                 let text = std::ffi::CStr::from_ptr(text_ptr)
                                                     .to_string_lossy()
                                                     .to_string();
-                                                info!("Got result text from persistent stream: '{}'", text);
+                                                debug!("Got result text from persistent stream (length: {})", text.len());
                                                 text
                                             } else {
-                                                info!("Result text pointer is null");
+                                                debug!("Result text pointer is null");
                                                 String::new()
                                             }
                                         } else {
-                                            info!("Result is null");
+                                            debug!("Result is null");
                                             String::new()
                                         };
 
@@ -806,11 +806,11 @@ impl AsrService {
             // For offline buffered models, process any remaining samples before finalizing
             if let Some(SessionMode::OfflineBuffered { .. }) = &session.mode {
                 let accumulated_samples = session.accumulated_samples.clone();
-                info!("Session {} has {} accumulated samples", session_id, accumulated_samples.len());
+                debug!("Session {} has {} accumulated samples", session_id, accumulated_samples.len());
 
                 if !accumulated_samples.is_empty() {
-                    info!("Processing {} remaining samples before finalization for session {}",
-                          accumulated_samples.len(), session_id);
+                    debug!("Processing {} remaining samples before finalization for session {}",
+                           accumulated_samples.len(), session_id);
 
                     let language = session.language.clone();
                     let asr_service = self.clone();
@@ -823,7 +823,7 @@ impl AsrService {
                     match asr_service.transcribe_offline(accumulated_samples, &language, None).await {
                         Ok(text) => {
                             if !text.trim().is_empty() {
-                                info!("Final buffer transcription result: {}", text.trim());
+                                debug!("Final buffer transcription completed (length: {})", text.trim().len());
                                 let result = AsrResult {
                                     session_id,
                                     text,
@@ -910,7 +910,7 @@ impl AsrService {
         let sample_rate = model.sample_rate.unwrap_or(self.config.sample_rate);
         let text = offline_recognizer.process_audio_chunk(&samples, sample_rate)?;
 
-        info!("Offline transcription completed using model '{}': {} characters", model_name, text.len());
+        debug!("Offline transcription completed using model '{}'", model_name);
         Ok(text)
     }
 

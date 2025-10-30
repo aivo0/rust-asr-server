@@ -238,8 +238,8 @@ impl PseudoStreamingProcessor {
         self.processed_samples = end_idx;
         self.last_processing_time = Instant::now();
 
-        info!("Processed chunk: '{}' (RTF: {:.3}, {}ms)",
-              result.text.chars().take(50).collect::<String>(), rtf, processing_time.as_millis());
+        debug!("Processed chunk (length: {}, RTF: {:.3}, {}ms)",
+               result.text.len(), rtf, processing_time.as_millis());
 
         Ok(())
     }
