@@ -26,12 +26,12 @@ name = "Estonian/English Zipformer"
 language_code = "et"
 model_type = "Transducer"
 
-[asr.models.en]
-model_path = "./models/sherpa-onnx-streaming-zipformer-en-2023-06-21/encoder-epoch-99-avg-1.onnx"
-tokens_path = "./models/sherpa-onnx-streaming-zipformer-en-2023-06-21/tokens.txt"
-name = "English Zipformer (2023-06-21)"
-language_code = "en"
-model_type = "Transducer"
+# [asr.models.en]
+# model_path = "./models/sherpa-onnx-streaming-zipformer-en-2023-06-21/encoder-epoch-99-avg-1.onnx"
+# tokens_path = "./models/sherpa-onnx-streaming-zipformer-en-2023-06-21/tokens.txt"
+# name = "English Zipformer (2023-06-21)"
+# language_code = "en"
+# model_type = "Transducer"
 
 [asr.models.parakeet_tdt_v3]
 model_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/encoder.int8.onnx"
