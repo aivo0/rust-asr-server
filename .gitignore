@@ -50,3 +50,4 @@ models/whisper-*/
 
 # Temporary Python scripts in model directories
 models/**/*.py
+.claude/
