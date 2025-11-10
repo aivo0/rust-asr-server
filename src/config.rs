@@ -16,6 +16,7 @@ pub struct Config {
 pub enum ModelType {
     Transducer,
     Ctc,
+    NemoCtc,
     Whisper,
     NemoTransducer,
 }
@@ -129,7 +130,22 @@ impl Default for Config {
                         model_type: ModelType::Transducer,
                         sample_rate: None,
                     });
+                    // NeMo CTC streaming model for English (80ms latency)
                     models.insert("en".to_string(), LanguageModel {
+                        model_path: PathBuf::from("./models/sherpa-onnx-nemo-streaming-fast-conformer-ctc-en-80ms/model.onnx"),
+                        tokens_path: Some(PathBuf::from("./models/sherpa-onnx-nemo-streaming-fast-conformer-ctc-en-80ms/tokens.txt")),
+                        bpe_path: None,
+                        encoder_path: None,
+                        decoder_path: None,
+                        joiner_path: None,
+                        name: "English NeMo Fast Conformer CTC".to_string(),
+                        language_code: "en".to_string(),
+                        model_type: ModelType::NemoCtc,
+                        sample_rate: Some(16000),
+                    });
+
+                    // English Zipformer as alternative/fallback
+                    models.insert("en_zipformer".to_string(), LanguageModel {
                         model_path: PathBuf::from("./models/streaming-zipformer-en-2023-06-26/encoder-epoch-99-avg-1-chunk-16-left-128.onnx"),
                         tokens_path: Some(PathBuf::from("./models/streaming-zipformer-en-2023-06-26/tokens.txt")),
                         bpe_path: Some(PathBuf::from("./models/streaming-zipformer-en-2023-06-26/bpe.model")),

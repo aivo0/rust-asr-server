@@ -26,12 +26,16 @@ name = "Estonian/English Zipformer"
 language_code = "et"
 model_type = "Transducer"
 
-# [asr.models.en]
-# model_path = "./models/sherpa-onnx-streaming-zipformer-en-2023-06-21/encoder-epoch-99-avg-1.onnx"
-# tokens_path = "./models/sherpa-onnx-streaming-zipformer-en-2023-06-21/tokens.txt"
-# name = "English Zipformer (2023-06-21)"
-# language_code = "en"
-# model_type = "Transducer"
+[asr.models.en]
+model_path = "./models/fastconformer-en-80ms-transducer/encoder.onnx"
+encoder_path = "./models/fastconformer-en-80ms-transducer/encoder.onnx"
+decoder_path = "./models/fastconformer-en-80ms-transducer/decoder.onnx"
+joiner_path = "./models/fastconformer-en-80ms-transducer/joiner.onnx"
+tokens_path = "./models/fastconformer-en-80ms-transducer/tokens.txt"
+name = "English FastConformer Streaming 80ms (with punctuation)"
+language_code = "en"
+model_type = "Transducer"
+sample_rate = 16000
 
 [asr.models.parakeet_tdt_v3]
 model_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/encoder.int8.onnx"
