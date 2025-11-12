@@ -384,6 +384,58 @@ impl AsrService {
 
                 Ok(OnlineRecognizer { recognizer })
             }
+            ModelType::NemoCtc => {
+                let model_path = cstring_from_str(&model.model_path.to_string_lossy());
+
+                let online_config = unsafe {
+                    sherpa_rs_sys::SherpaOnnxOnlineRecognizerConfig {
+                        feat_config: sherpa_rs_sys::SherpaOnnxFeatureConfig {
+                            sample_rate: sample_rate,
+                            feature_dim: 80,
+                        },
+                        model_config: sherpa_rs_sys::SherpaOnnxOnlineModelConfig {
+                            transducer: mem::zeroed(),
+                            paraformer: mem::zeroed(),
+                            zipformer2_ctc: mem::zeroed(),
+                            nemo_ctc: sherpa_rs_sys::SherpaOnnxOnlineNemoCtcModelConfig {
+                                model: model_path.as_ptr(),
+                            },
+                            tokens: tokens.as_ptr(),
+                            num_threads: (config.num_threads as i32).max(4),
+                            provider: provider.as_ptr(),
+                            debug: 0,
+                            model_type: std::ptr::null(),
+                            modeling_unit: std::ptr::null(),
+                            bpe_vocab: std::ptr::null(),
+                            tokens_buf: std::ptr::null(),
+                            tokens_buf_size: 0,
+                        },
+                        decoding_method: decoding_method.as_ptr(),
+                        max_active_paths: 4,
+                        enable_endpoint: 0,
+                        rule1_min_trailing_silence: 1.2,
+                        rule2_min_trailing_silence: 0.8,
+                        rule3_min_utterance_length: 0.0,
+                        hotwords_file: std::ptr::null(),
+                        hotwords_score: 1.5,
+                        ctc_fst_decoder_config: mem::zeroed(),
+                        rule_fsts: std::ptr::null(),
+                        rule_fars: std::ptr::null(),
+                        blank_penalty: 0.0,
+                        hotwords_buf: std::ptr::null(),
+                        hotwords_buf_size: 0,
+                        hr: mem::zeroed(),
+                    }
+                };
+
+                let recognizer = unsafe { sherpa_rs_sys::SherpaOnnxCreateOnlineRecognizer(&online_config) };
+
+                if recognizer.is_null() {
+                    anyhow::bail!("Failed to create online NeMo CTC recognizer");
+                }
+
+                Ok(OnlineRecognizer { recognizer })
+            }
             ModelType::Whisper => {
                 // Whisper models use offline processing, but we'll create a dummy online recognizer
                 // The actual Whisper processing will be handled separately with OfflineRecognizer
@@ -492,7 +544,7 @@ impl AsrService {
 
         // Iterate through all configured models and create pools for streaming types
         for (lang_code, model) in &config.asr.models {
-            if matches!(model.model_type, ModelType::Transducer | ModelType::Ctc) {
+            if matches!(model.model_type, ModelType::Transducer | ModelType::Ctc | ModelType::NemoCtc) {
                 info!("Initializing recognizer pool for language '{}' ({})", lang_code, model.name);
                 let mut pool = Vec::with_capacity(num_recognizers);
 
@@ -540,7 +592,7 @@ impl AsrService {
             .ok_or_else(|| anyhow::anyhow!("Language '{}' not found", language))?;
 
         let mode = match model.model_type {
-            ModelType::Transducer | ModelType::Ctc => {
+            ModelType::Transducer | ModelType::Ctc | ModelType::NemoCtc => {
                 // Online streaming models - create persistent stream
                 match self.get_recognizer_for_session(session_id, language) {
                     Some(assigned_recognizer) => {

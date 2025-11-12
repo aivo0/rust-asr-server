@@ -47,8 +47,15 @@ test_audio*.wav
 # Model directories (downloaded models)
 models/sherpa-onnx-*/
 models/whisper-*/
-models/
+models/fastconformer-*/
+# But keep README/docs in model directories
+!models/**/README.md
+!models/**/CONVERSION.md
 
 # Temporary Python scripts in model directories
 models/**/*.py
+# But keep the export scripts
+!models/export_*.py
+
+# Claude Code directory
 .claude/
