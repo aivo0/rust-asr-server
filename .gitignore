@@ -47,6 +47,7 @@ test_audio*.wav
 # Model directories (downloaded models)
 models/sherpa-onnx-*/
 models/whisper-*/
+models/
 
 # Temporary Python scripts in model directories
 models/**/*.py
