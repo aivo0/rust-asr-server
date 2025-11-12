@@ -19,6 +19,15 @@ provider = "cpu"
 num_threads = 4
 sample_rate = 16000
 
+[asr.pseudo_streaming]
+enabled = true
+chunk_duration_seconds = 1.6
+total_buffer_seconds = 4.0
+left_context_seconds = 1.2
+right_context_seconds = 1.2
+merge_algorithm = "WordBoundary"
+max_delay_seconds = 10.0
+
 [asr.models.et]
 model_path = "./models/streaming-zipformer-large.et-en/encoder.onnx"
 tokens_path = "./models/streaming-zipformer-large.et-en/tokens.txt"
@@ -36,6 +45,15 @@ name = "English FastConformer Streaming 80ms (with punctuation)"
 language_code = "en"
 model_type = "Transducer"
 sample_rate = 16000
+
+# [asr.models.ru]
+# model_path = "./models/sherpa-onnx-streaming-t-one-russian-2025-09-08/model.onnx"
+# tokens_path = "./models/sherpa-onnx-streaming-t-one-russian-2025-09-08/tokens.txt"
+# name = "Russian T-one Streaming (CTC, telephony)"
+# language_code = "ru"
+# model_type = "Ctc"
+# sample_rate = 8000
+# Note: Temporarily disabled due to 'encoder_dims' metadata issue causing server crash
 
 [asr.models.parakeet_tdt_v3]
 model_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/encoder.int8.onnx"

@@ -33,6 +33,39 @@ pub struct LanguageModel {
     pub language_code: String,
     pub model_type: ModelType,
     pub sample_rate: Option<u32>, // Some models may have different sample rates
+    pub pseudo_streaming: Option<PseudoStreamingConfig>, // Per-model pseudo-streaming override
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum MergeAlgorithm {
+    Simple,
+    WordBoundary,
+    LCS,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PseudoStreamingConfig {
+    pub enabled: bool,
+    pub chunk_duration_seconds: f32,
+    pub total_buffer_seconds: f32,
+    pub left_context_seconds: f32,
+    pub right_context_seconds: f32,
+    pub merge_algorithm: MergeAlgorithm,
+    pub max_delay_seconds: f32,
+}
+
+impl Default for PseudoStreamingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            chunk_duration_seconds: 1.6,
+            total_buffer_seconds: 4.0,
+            left_context_seconds: 1.2,
+            right_context_seconds: 1.2,
+            merge_algorithm: MergeAlgorithm::WordBoundary,
+            max_delay_seconds: 10.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,6 +75,7 @@ pub struct AsrConfig {
     pub provider: String,
     pub num_threads: usize,
     pub sample_rate: u32,
+    pub pseudo_streaming: Option<PseudoStreamingConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,6 +163,7 @@ impl Default for Config {
                         language_code: "et".to_string(),
                         model_type: ModelType::Transducer,
                         sample_rate: None,
+                        pseudo_streaming: None,
                     });
                     // NeMo CTC streaming model for English (80ms latency)
                     models.insert("en".to_string(), LanguageModel {
@@ -142,6 +177,7 @@ impl Default for Config {
                         language_code: "en".to_string(),
                         model_type: ModelType::NemoCtc,
                         sample_rate: Some(16000),
+                        pseudo_streaming: None,
                     });
 
                     // English Zipformer as alternative/fallback
@@ -156,6 +192,7 @@ impl Default for Config {
                         language_code: "en".to_string(),
                         model_type: ModelType::Transducer,
                         sample_rate: None,
+                        pseudo_streaming: None,
                     });
                     // Russian T-One model temporarily disabled due to incompatibility with current sherpa-rs bindings
                     // The T-One CTC model requires t_one_ctc configuration which is not available in sherpa-rs
@@ -181,6 +218,7 @@ impl Default for Config {
                         language_code: "auto".to_string(), // Auto-detect language
                         model_type: ModelType::Whisper,
                         sample_rate: Some(16000),
+                        pseudo_streaming: None,
                     });
 
                     // Whisper Turbo model for comparison
@@ -195,6 +233,7 @@ impl Default for Config {
                         language_code: "auto".to_string(), // Auto-detect language
                         model_type: ModelType::Whisper,
                         sample_rate: Some(16000),
+                        pseudo_streaming: None,
                     });
 
                     // NVIDIA Parakeet TDT 0.6B v3 - 25 European languages
@@ -209,12 +248,14 @@ impl Default for Config {
                         language_code: "auto".to_string(), // Auto-detect language
                         model_type: ModelType::NemoTransducer,
                         sample_rate: Some(16000),
+                        pseudo_streaming: None,
                     });
                     models
                 },
                 provider: "cpu".to_string(),
                 num_threads: 4,
                 sample_rate: 16000,
+                pseudo_streaming: Some(PseudoStreamingConfig::default()),
             },
             audio: AudioConfig {
                 buffer_size: 8192,
