@@ -246,6 +246,8 @@ pub struct AsrSession {
     pub last_transcription: Option<String>,
     pub overlap_region_text: Option<String>,
     pub cumulative_text: String,  // Accumulated text across all chunks
+    pub is_processing: bool,  // Lock to prevent concurrent chunk processing
+    pub last_chunk_time: std::time::Instant,  // Time when last chunk was processed
 }
 
 #[derive(Debug, Clone)]
@@ -675,6 +677,8 @@ impl AsrService {
             last_transcription: None,
             overlap_region_text: None,
             cumulative_text: String::new(),
+            is_processing: false,  // Initially not processing
+            last_chunk_time: std::time::Instant::now(),  // Initialize to now
         };
 
         // Create VAD session
@@ -756,6 +760,13 @@ impl AsrService {
                 if let Some(ref ps_config) = pseudo_streaming_config {
                     if ps_config.enabled {
                         // Pseudo-streaming mode: process in chunks with overlapping windows
+
+                        // Check processing lock - prevent concurrent chunk processing
+                        if session.is_processing {
+                            debug!("Skipping chunk processing for session {} - previous chunk still processing", session_id);
+                            return Ok(()); // Skip this chunk, buffer will continue to grow
+                        }
+
                         // Check if we should process
                         if Self::should_process_chunk(session, sample_rate, ps_config) {
                             debug!("Processing pseudo-streaming chunk for session {}", session_id);
@@ -767,11 +778,20 @@ impl AsrService {
                             let is_first_chunk = session.processed_samples == 0;
                             let prev_overlap = session.overlap_region_text.clone();
                             let merge_algorithm = ps_config.merge_algorithm.clone();
-                            let overlap_duration = ps_config.left_context_seconds;
+                            // Calculate ACTUAL overlap between consecutive windows
+                            // Window N: [pos_N - context, pos_N - context + buffer]
+                            // Window N+1: [pos_N+1 - context, pos_N+1 - context + buffer]
+                            // Overlap = buffer - chunk_duration
+                            let overlap_duration = ps_config.total_buffer_seconds - ps_config.chunk_duration_seconds;
                             let total_buffer_duration = ps_config.total_buffer_seconds;
 
                             // Update processed samples
                             session.processed_samples += (ps_config.chunk_duration_seconds * sample_rate as f32) as usize;
+
+                            // Set processing lock to prevent concurrent chunks
+                            session.is_processing = true;
+                            session.last_chunk_time = std::time::Instant::now();  // Update timestamp
+                            debug!("Set processing lock for session {}", session_id);
 
                             // Clone service for async task
                             let asr_service = self.clone();
@@ -797,13 +817,24 @@ impl AsrService {
                                             raw_text.clone()
                                         };
 
-                                        // Extract overlap for next merge
-                                        let overlap_text = Self::extract_overlap_text(&raw_text);
+                                        // Extract overlap for next merge FROM RAW TEXT (before merging)
+                                        // This ensures we're comparing raw-to-raw, not merged-to-raw
+                                        // The raw text represents the model's output for the last 4.0s window
+                                        // Only update overlap if we got actual content (non-empty)
+                                        let overlap_text = if !raw_text.trim().is_empty() {
+                                            Self::extract_overlap_text(&raw_text)
+                                        } else {
+                                            // If current chunk is empty, keep previous overlap unchanged
+                                            String::new()
+                                        };
 
                                         // Update session state and accumulate text
                                         let cumulative_result = if let Ok(mut sessions) = asr_service.active_sessions.try_write() {
                                             if let Some(session) = sessions.get_mut(&session_id) {
-                                                session.overlap_region_text = Some(overlap_text);
+                                                // Only update overlap if we got non-empty content
+                                                if !raw_text.trim().is_empty() {
+                                                    session.overlap_region_text = Some(overlap_text);
+                                                }
                                                 session.last_transcription = Some(raw_text);
 
                                                 // Accumulate text: add merged_text to cumulative (only if non-empty after trimming)
@@ -814,6 +845,10 @@ impl AsrService {
                                                     }
                                                     session.cumulative_text.push_str(trimmed_merged);
                                                 }
+
+                                                // Release processing lock - allow next chunk to be processed
+                                                session.is_processing = false;
+                                                debug!("Released processing lock for session {}", session_id);
 
                                                 session.cumulative_text.clone()
                                             } else {
@@ -834,6 +869,13 @@ impl AsrService {
                                     }
                                     Err(e) => {
                                         error!("Pseudo-streaming transcription failed for session {}: {}", session_id, e);
+                                        // Release processing lock even on error
+                                        if let Ok(mut sessions) = asr_service.active_sessions.try_write() {
+                                            if let Some(session) = sessions.get_mut(&session_id) {
+                                                session.is_processing = false;
+                                                debug!("Released processing lock for session {} after error", session_id);
+                                            }
+                                        }
                                     }
                                 }
                             });
@@ -1079,16 +1121,37 @@ impl AsrService {
         let processed_duration = session.processed_samples as f32 / sample_rate as f32;
         let new_audio_duration = buffer_duration - processed_duration;
 
+        // For the first chunk, we only need chunk_duration_seconds
+        // For subsequent chunks, we need the full window (including context)
+        let is_first_chunk = session.processed_samples == 0;
+        let required_buffer = if is_first_chunk {
+            ps_config.chunk_duration_seconds
+        } else {
+            ps_config.total_buffer_seconds
+        };
+
         // Process when we have chunk_duration_seconds of NEW audio
         // and we have enough total audio for the window
         if new_audio_duration >= ps_config.chunk_duration_seconds
-            && buffer_duration >= ps_config.total_buffer_seconds
+            && buffer_duration >= required_buffer
         {
+            debug!("Processing chunk: is_first={}, buffer_duration={:.2}s, required={:.2}s, new_audio={:.2}s",
+                   is_first_chunk, buffer_duration, required_buffer, new_audio_duration);
             return true;
         }
 
         // Also check if too much time has passed (end of stream scenario)
-        false  // For now, only process on chunk_duration threshold
+        // Process remaining buffer after 3 seconds of inactivity if we have some audio
+        let timeout_seconds = 3.0;
+        let time_since_last_chunk = session.last_chunk_time.elapsed().as_secs_f32();
+
+        if time_since_last_chunk >= timeout_seconds && new_audio_duration > 0.0 {
+            debug!("Timeout-triggered processing: time_since_last={:.2}s, new_audio={:.2}s",
+                   time_since_last_chunk, new_audio_duration);
+            return true;
+        }
+
+        false
     }
 
     fn extract_processing_window(
@@ -1164,78 +1227,144 @@ impl AsrService {
             .to_lowercase()
     }
 
+    /// Smith-Waterman local alignment algorithm
+    /// Returns (alignment_score, end_position_in_s2)
+    fn smith_waterman(s1: &str, s2: &str) -> (i32, usize) {
+        let s1_chars: Vec<char> = s1.chars().collect();
+        let s2_chars: Vec<char> = s2.chars().collect();
+        let len1 = s1_chars.len();
+        let len2 = s2_chars.len();
+
+        // Scoring parameters
+        const MATCH_SCORE: i32 = 2;
+        const MISMATCH_PENALTY: i32 = -1;
+        const GAP_PENALTY: i32 = -1;
+
+        // Initialize matrix
+        let mut matrix = vec![vec![0i32; len2 + 1]; len1 + 1];
+        let mut max_score = 0i32;
+        let mut max_j = 0usize;
+
+        // Fill matrix
+        for i in 1..=len1 {
+            for j in 1..=len2 {
+                let match_score = if s1_chars[i - 1] == s2_chars[j - 1] {
+                    MATCH_SCORE
+                } else {
+                    MISMATCH_PENALTY
+                };
+
+                let score = (matrix[i - 1][j - 1] + match_score)
+                    .max(matrix[i - 1][j] + GAP_PENALTY)
+                    .max(matrix[i][j - 1] + GAP_PENALTY)
+                    .max(0); // Smith-Waterman allows 0 (restart)
+
+                matrix[i][j] = score;
+
+                // Track maximum score in last row (end of s1)
+                if i == len1 && score > max_score {
+                    max_score = score;
+                    max_j = j;
+                }
+            }
+        }
+
+        (max_score, max_j)
+    }
+
     fn merge_word_boundary(
         previous_overlap: &str,
         current_text: &str,
         overlap_duration: f32,
         window_duration: f32,
     ) -> String {
-        let prev_words: Vec<&str> = previous_overlap.split_whitespace().collect();
         let curr_words: Vec<&str> = current_text.split_whitespace().collect();
 
-        if prev_words.is_empty() {
+        debug!("merge_word_boundary: using time-based with word validation");
+        debug!("  Previous overlap: {}", previous_overlap);
+        debug!("  Current text: {}", current_text);
+        debug!("  Overlap duration: {:.2}s, Window duration: {:.2}s", overlap_duration, window_duration);
+
+        if previous_overlap.is_empty() || curr_words.is_empty() {
             return current_text.to_string();
         }
 
-        // Expected overlap region in current window
-        // overlap_duration (e.g. 1.2s) / window_duration (e.g. 4.0s) = 0.3 (30%)
+        // TIME-BASED ESTIMATE: Calculate how many words to skip based on timing
+        // overlap_duration / window_duration tells us what fraction of the window is repeated
         let overlap_ratio = overlap_duration / window_duration;
-        let overlap_word_count = (curr_words.len() as f32 * overlap_ratio) as usize;
-        let search_region_end = overlap_word_count.min(curr_words.len());
+        let estimated_skip = (curr_words.len() as f32 * overlap_ratio) as usize;
 
-        if search_region_end == 0 {
-            return current_text.to_string();
+        debug!("  Overlap ratio: {:.1}%, estimated skip: {} words", overlap_ratio * 100.0, estimated_skip);
+
+        // WORD-LEVEL VALIDATION: Fine-tune the skip position by checking for word matches
+        // Start searching from a bit before the estimate to a bit after
+        let search_start = estimated_skip.saturating_sub(2).min(curr_words.len());
+        let search_end = (estimated_skip + 3).min(curr_words.len());
+
+        let prev_words: Vec<String> = previous_overlap
+            .split_whitespace()
+            .map(|w| Self::normalize_word(w))
+            .collect();
+
+        if prev_words.is_empty() {
+            // No previous words to match against - use pure time-based estimate
+            if estimated_skip >= curr_words.len() {
+                debug!("  Pure time-based: overlap extends to end, no new content");
+                return String::new();
+            }
+            let result = curr_words[estimated_skip..].join(" ");
+            debug!("  Pure time-based: skipping {} words, returning: {}", estimated_skip, result);
+            return result;
         }
 
-        // Normalize words for comparison (strip punctuation)
-        let prev_normalized: Vec<String> = prev_words.iter().map(|w| Self::normalize_word(w)).collect();
-        let curr_normalized: Vec<String> = curr_words.iter().map(|w| Self::normalize_word(w)).collect();
+        // Search for the best word-level match near the estimated position
+        let mut best_skip_pos = estimated_skip;
+        let mut best_match_len = 0;
 
-        // Find best match position using sliding window
-        let mut best_match_score = 0;
-        let mut best_match_pos = 0;
-        let mut best_compare_len = 0;
+        for skip_pos in search_start..search_end {
+            let curr_normalized: Vec<String> = curr_words[skip_pos..]
+                .iter()
+                .map(|w| Self::normalize_word(w))
+                .collect();
 
-        for start_pos in 0..search_region_end {
-            let mut match_score = 0;
-            let compare_len = prev_normalized
-                .len()
-                .min(search_region_end - start_pos);
+            if curr_normalized.is_empty() {
+                continue;
+            }
 
-            for i in 0..compare_len {
-                if let (Some(prev_word), Some(curr_word)) = (
-                    prev_normalized.get(prev_normalized.len() - compare_len + i),
-                    curr_normalized.get(start_pos + i),
-                ) {
-                    if prev_word == curr_word && !prev_word.is_empty() {
-                        match_score += 1;
-                    }
+            // Check how many words from END of previous match START of current
+            let max_check_len = prev_words.len().min(curr_normalized.len()).min(5);
+
+            for check_len in 1..=max_check_len {
+                let prev_suffix = &prev_words[prev_words.len() - check_len..];
+                let curr_prefix = &curr_normalized[..check_len];
+
+                if prev_suffix == curr_prefix && check_len > best_match_len {
+                    best_match_len = check_len;
+                    best_skip_pos = skip_pos + check_len;
                 }
             }
 
-            // Require at least 50% match and prefer longer matches
-            let match_ratio = if compare_len > 0 { match_score as f32 / compare_len as f32 } else { 0.0 };
-            if match_ratio >= 0.5 && (match_score > best_match_score ||
-                (match_score == best_match_score && compare_len > best_compare_len)) {
-                best_match_score = match_score;
-                best_match_pos = start_pos;
-                best_compare_len = compare_len;
-            }
+            debug!("  Position {}: word_match_len={}", skip_pos, best_match_len);
         }
 
-        // Only skip if we found a good match (at least 2 words or 50% match)
-        if best_match_score < 2 {
-            // No good match found, return all text
-            return current_text.to_string();
-        }
+        // Use the validated skip position (or fall back to time-based estimate)
+        let final_skip = if best_match_len > 0 {
+            debug!("  Using word-validated position: {} (matched {} words)", best_skip_pos, best_match_len);
+            best_skip_pos
+        } else {
+            debug!("  No word match found, using time-based estimate: {}", estimated_skip);
+            estimated_skip
+        };
 
-        // Skip to after the matched region (use original words with punctuation)
-        let skip_words = best_match_pos + best_compare_len;
-        if skip_words >= curr_words.len() {
-            return String::new();
+        // Return the non-overlapping portion
+        if final_skip >= curr_words.len() {
+            debug!("  Skip position extends to end, no new content");
+            String::new()
+        } else {
+            let result = curr_words[final_skip..].join(" ");
+            debug!("  Returning {} words: {}", curr_words.len() - final_skip, result);
+            result
         }
-
-        curr_words[skip_words..].join(" ")
     }
 
     fn merge_lcs(
@@ -1294,21 +1423,19 @@ impl AsrService {
     }
 
     fn extract_overlap_text(text: &str) -> String {
-        // Extract the "chunk" portion of the window (middle section)
-        // This will overlap with the next window's left context
-        // Window structure: [left_context | chunk | right_context]
-        // left_context = 1.2s, chunk = 1.6s, total = 4.0s
-        // So chunk is at 30%-70% of the window (1.2/4.0 to 2.8/4.0)
+        // Save the last 60% of words from current window
+        // This ensures we capture the overlap region regardless of where words are
+        // The merge algorithm will figure out what actually overlaps
+        // Config: 1.2s left context / 4.0s window = 30% expected overlap minimum
+        // We save more (60%) to account for uneven word distribution
         let words: Vec<&str> = text.split_whitespace().collect();
-        let chunk_start = (words.len() as f32 * 0.30) as usize;
-        let chunk_end = (words.len() as f32 * 0.70) as usize;
+        let overlap_start = (words.len() as f32 * 0.40) as usize;
 
-        if chunk_start >= words.len() {
+        if overlap_start >= words.len() {
             return text.to_string();
         }
 
-        let chunk_end = chunk_end.min(words.len());
-        words[chunk_start..chunk_end].join(" ")
+        words[overlap_start..].join(" ")
     }
 
     pub fn get_available_languages(&self) -> Vec<String> {
@@ -1362,6 +1489,171 @@ impl AsrService {
 
     pub fn get_processing_pool(&self) -> Arc<rayon::ThreadPool> {
         self._processing_pool.clone()
+    }
+
+    /// Start a background task that periodically checks for timeouts
+    /// This should be called once when the server starts
+    pub fn start_timeout_monitor(self: Arc<Self>) {
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(1));
+            loop {
+                interval.tick().await;
+                self.check_timeout_and_process().await;
+            }
+        });
+        info!("Started timeout monitor background task");
+    }
+
+    /// Check all sessions for timeout and trigger processing if needed
+    /// This should be called periodically by a background task
+    pub async fn check_timeout_and_process(&self) {
+        let sessions_to_process: Vec<(Uuid, Vec<f32>, String, mpsc::UnboundedSender<AsrResult>, bool, Option<String>, MergeAlgorithm, f32, f32)> = {
+            // Use WRITE lock from the start to make check-and-set atomic
+            // This prevents race condition with regular process_audio
+            match self.active_sessions.try_write() {
+                Ok(mut sessions) => {
+                    let mut to_process = Vec::new();
+
+                    for (session_id, session) in sessions.iter_mut() {
+                        // Only check pseudo-streaming sessions
+                        if let Some(SessionMode::OfflineBuffered { pseudo_streaming_config: Some(ref ps_config), .. }) = &session.mode {
+                            // ATOMICALLY check if not processing AND timeout condition met
+                            if !session.is_processing {
+                                let sample_rate = 16000;  // Assume 16kHz
+                                let buffer_duration = session.accumulated_samples.len() as f32 / sample_rate as f32;
+                                let processed_duration = session.processed_samples as f32 / sample_rate as f32;
+                                let new_audio_duration = buffer_duration - processed_duration;
+
+                                let timeout_seconds = 3.0;
+                                let time_since_last_chunk = session.last_chunk_time.elapsed().as_secs_f32();
+
+                                // Check timeout condition
+                                if time_since_last_chunk >= timeout_seconds && new_audio_duration > 0.1 {
+                                    debug!("Timeout monitor: session {} needs processing, time_since_last={:.2}s, new_audio={:.2}s",
+                                           session_id, time_since_last_chunk, new_audio_duration);
+
+                                    // ATOMICALLY set processing lock BEFORE extracting data
+                                    session.is_processing = true;
+                                    session.last_chunk_time = std::time::Instant::now();
+
+                                    // Extract processing window BEFORE updating processed_samples
+                                    // (extract_processing_window uses processed_samples to calculate position)
+                                    let window = Self::extract_processing_window(session, sample_rate, ps_config);
+                                    let language = session.language.clone();
+                                    let result_sender = session.result_sender.clone();
+                                    let is_first_chunk = session.processed_samples == 0;
+
+                                    // NOW update processed samples
+                                    session.processed_samples += (ps_config.chunk_duration_seconds * sample_rate as f32) as usize;
+                                    let prev_overlap = session.overlap_region_text.clone();
+                                    let merge_algorithm = ps_config.merge_algorithm.clone();
+                                    let overlap_duration = ps_config.total_buffer_seconds - ps_config.chunk_duration_seconds;
+                                    let total_buffer_duration = ps_config.total_buffer_seconds;
+
+                                    debug!("Timeout monitor: atomically set processing lock for session {}", session_id);
+
+                                    to_process.push((
+                                        *session_id,
+                                        window,
+                                        language,
+                                        result_sender,
+                                        is_first_chunk,
+                                        prev_overlap,
+                                        merge_algorithm,
+                                        overlap_duration,
+                                        total_buffer_duration,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+
+                    to_process
+                }
+                Err(_) => vec![]
+            }
+        };
+
+        // Now process each session that needs timeout processing
+        for (session_id, window, language, result_sender, is_first_chunk, prev_overlap, merge_algorithm, overlap_duration, total_buffer_duration) in sessions_to_process {
+            debug!("Timeout monitor: starting processing for session {}", session_id);
+
+            // Clone service for async task
+            let asr_service = self.clone();
+
+            // Process in background
+            tokio::spawn(async move {
+                match asr_service.transcribe_offline(window, &language, None).await {
+                    Ok(raw_text) => {
+                        let merged_text = if is_first_chunk {
+                            raw_text.clone()
+                        } else if let Some(prev_overlap_text) = prev_overlap {
+                            Self::merge_transcriptions(
+                                &prev_overlap_text,
+                                &raw_text,
+                                &merge_algorithm,
+                                overlap_duration,
+                                total_buffer_duration,
+                            )
+                        } else {
+                            raw_text.clone()
+                        };
+
+                        // Only update overlap if we got actual content (non-empty)
+                        let overlap_text = if !raw_text.trim().is_empty() {
+                            Self::extract_overlap_text(&raw_text)
+                        } else {
+                            String::new()
+                        };
+
+                        // Update session state and accumulate text
+                        let cumulative_result = if let Ok(mut sessions) = asr_service.active_sessions.try_write() {
+                            if let Some(session) = sessions.get_mut(&session_id) {
+                                // Only update overlap if we got non-empty content
+                                if !raw_text.trim().is_empty() {
+                                    session.overlap_region_text = Some(overlap_text);
+                                }
+
+                                // Accumulate text
+                                if !session.cumulative_text.is_empty() && !merged_text.trim().is_empty() {
+                                    session.cumulative_text.push(' ');
+                                }
+                                session.cumulative_text.push_str(&merged_text);
+
+                                // Release processing lock
+                                session.is_processing = false;
+                                debug!("Timeout monitor: released processing lock for session {}", session_id);
+
+                                session.cumulative_text.clone()
+                            } else {
+                                merged_text.clone()
+                            }
+                        } else {
+                            merged_text.clone()
+                        };
+
+                        // Send cumulative result
+                        let result = AsrResult {
+                            session_id,
+                            text: cumulative_result,
+                            is_final: false,
+                            confidence: None,
+                        };
+                        let _ = result_sender.send(result);
+                    }
+                    Err(e) => {
+                        error!("Timeout monitor: transcription failed for session {}: {}", session_id, e);
+                        // Release processing lock even on error
+                        if let Ok(mut sessions) = asr_service.active_sessions.try_write() {
+                            if let Some(session) = sessions.get_mut(&session_id) {
+                                session.is_processing = false;
+                                debug!("Timeout monitor: released processing lock for session {} after error", session_id);
+                            }
+                        }
+                    }
+                }
+            });
+        }
     }
 
 }

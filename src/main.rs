@@ -5,6 +5,7 @@ use axum::{
     Router,
 };
 // use std::net::SocketAddr; // Not needed currently
+use std::sync::Arc;
 use tower::ServiceBuilder;
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use tracing::info;
@@ -45,6 +46,9 @@ async fn main() -> anyhow::Result<()> {
     info!("Starting ASR/TTS WebSocket server on {}", config.bind_address);
 
     let asr_service = asr::AsrService::new(&config).await?;
+
+    // Start background timeout monitor for pseudo-streaming sessions
+    Arc::new(asr_service.clone()).start_timeout_monitor();
 
     // Get the shared processing pool from ASR service for TTS
     let processing_pool = asr_service.get_processing_pool();
