@@ -60,11 +60,20 @@ sample_rate = 16000
 [asr.models.fastconformer_en_1040ms]
 model_path = "./models/fastconformer-en-1040ms-transducer/encoder.onnx"
 tokens_path = "./models/fastconformer-en-1040ms-transducer/tokens.txt"
-name = "FastConformer English Streaming 1040ms"
+name = "FastConformer English Streaming 1040ms (Transducer)"
 language_code = "en"
 model_type = "Transducer"
 sample_rate = 16000
 stable_history = true  # Only emit finalized text (no word revisions)
+
+[asr.models.fastconformer_ctc_en_1040ms]
+model_path = "./models/fastconformer-en-1040ms-ctc/model.onnx"
+tokens_path = "./models/fastconformer-en-1040ms-ctc/tokens.txt"
+name = "FastConformer English Streaming 1040ms (CTC)"
+language_code = "en"
+model_type = "NemoCtc"
+sample_rate = 16000
+# stable_history disabled - testing raw CTC output
 
 [asr.models.parakeet_tdt_v3]
 model_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/encoder.int8.onnx"

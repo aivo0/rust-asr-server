@@ -259,6 +259,8 @@ pub struct AsrSession {
     // Stable history state (for models that shouldn't revise words)
     pub stable_history_enabled: bool,
     pub last_stable_text: String,
+    // Delta tracking for CTC models (emit only new words)
+    pub last_emitted_word_count: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -790,6 +792,7 @@ impl AsrService {
             last_chunk_time: std::time::Instant::now(),  // Initialize to now
             stable_history_enabled,
             last_stable_text: String::new(),
+            last_emitted_word_count: 0,
         };
 
         // Create VAD session
@@ -1116,6 +1119,8 @@ impl AsrService {
             last_stable_text: String,
             stream_ptr: *mut sherpa_rs_sys::SherpaOnnxOnlineStream,
             recognizer_ptr: *const sherpa_rs_sys::SherpaOnnxOnlineRecognizer,
+            model_type: ModelType,
+            last_emitted_word_count: usize,
         }
 
         let processing_result = match recognizer_guard.as_ref() {
@@ -1126,6 +1131,8 @@ impl AsrService {
                     Some(session) => {
                         let stable_history_enabled = session.stable_history_enabled;
                         let last_stable_text = session.last_stable_text.clone();
+                        let model_type = session.model_type.clone();
+                        let last_emitted_word_count = session.last_emitted_word_count;
 
                         match &session.mode {
                             Some(SessionMode::ParakeetStreaming { .. }) => {
@@ -1137,6 +1144,8 @@ impl AsrService {
                                     last_stable_text: String::new(),
                                     stream_ptr: std::ptr::null_mut(),
                                     recognizer_ptr: std::ptr::null(),
+                                    model_type: model_type.clone(),
+                                    last_emitted_word_count: 0,
                                 }
                             }
                             Some(SessionMode::OnlineStreaming { stream }) => {
@@ -1196,6 +1205,8 @@ impl AsrService {
                                             last_stable_text,
                                             stream_ptr,
                                             recognizer_ptr: rec.recognizer,
+                                            model_type,
+                                            last_emitted_word_count,
                                         }
                                     } else {
                                         ProcessingResult {
@@ -1205,6 +1216,8 @@ impl AsrService {
                                             last_stable_text: String::new(),
                                             stream_ptr: std::ptr::null_mut(),
                                             recognizer_ptr: std::ptr::null(),
+                                            model_type: model_type.clone(),
+                                            last_emitted_word_count: 0,
                                         }
                                     }
                                 }
@@ -1217,6 +1230,8 @@ impl AsrService {
                                     last_stable_text: String::new(),
                                     stream_ptr: std::ptr::null_mut(),
                                     recognizer_ptr: std::ptr::null(),
+                                    model_type: model_type.clone(),
+                                    last_emitted_word_count: 0,
                                 }
                             }
                             None => {
@@ -1227,6 +1242,8 @@ impl AsrService {
                                     last_stable_text: String::new(),
                                     stream_ptr: std::ptr::null_mut(),
                                     recognizer_ptr: std::ptr::null(),
+                                    model_type: model_type.clone(),
+                                    last_emitted_word_count: 0,
                                 }
                             }
                         }
@@ -1239,6 +1256,8 @@ impl AsrService {
                             last_stable_text: String::new(),
                             stream_ptr: std::ptr::null_mut(),
                             recognizer_ptr: std::ptr::null(),
+                            model_type: ModelType::Transducer,
+                            last_emitted_word_count: 0,
                         }
                     }
                 }
@@ -1252,6 +1271,8 @@ impl AsrService {
                     last_stable_text: String::new(),
                     stream_ptr: std::ptr::null_mut(),
                     recognizer_ptr: std::ptr::null(),
+                    model_type: ModelType::Transducer,
+                    last_emitted_word_count: 0,
                 }
             }
         };
@@ -1326,28 +1347,92 @@ impl AsrService {
 
         // Regular mode (non-stable history) - emit immediately
         if !text.trim().is_empty() && !text.contains("Error:") {
-            // Apply punctuation if available
-            let punctuated_text = if let Some(ref punct) = punctuation {
-                if let Ok(mut punct_guard) = punct.lock() {
-                    let result = punct_guard.add_punctuation(&text);
-                    debug!("Punctuated streaming text: '{}' -> '{}'", text, result);
-                    result
+            // For CTC models, emit only delta (new words since last emission)
+            // CTC output is stable, so we can track what we've already sent
+            let is_ctc_model = matches!(processing_result.model_type, ModelType::NemoCtc | ModelType::Ctc);
+
+            let (text_to_emit, new_word_count) = if is_ctc_model {
+                // For CTC: run punctuation on FULL text first, then extract new words
+                // This gives punctuation model full context for better results
+                let punctuated_full = if let Some(ref punct) = punctuation {
+                    if let Ok(punct_guard) = punct.lock() {
+                        let result = punct_guard.add_punctuation(&text);
+                        debug!("CTC punctuation on full text: '{}' -> '{}'", text, result);
+                        result
+                    } else {
+                        text.clone()
+                    }
                 } else {
-                    text
+                    text.clone()
+                };
+
+                // Split into words and use a buffer to allow punctuation to stabilize
+                // Only emit words that are BUFFER_SIZE behind the current end
+                // This gives punctuation more context to make better decisions
+                const WORD_BUFFER_SIZE: usize = 3; // Hold back 3 words for punctuation to settle
+
+                let words: Vec<&str> = punctuated_full.split_whitespace().collect();
+                let total_words = words.len();
+                let last_count = processing_result.last_emitted_word_count;
+
+                // Calculate how many words we can safely emit (total - buffer)
+                let safe_to_emit = if total_words > WORD_BUFFER_SIZE {
+                    total_words - WORD_BUFFER_SIZE
+                } else {
+                    0 // Not enough words yet, hold everything in buffer
+                };
+
+                if safe_to_emit > last_count {
+                    // Extract only the newly-stable words
+                    let new_words = &words[last_count..safe_to_emit];
+                    let delta = new_words.join(" ");
+                    debug!("CTC word delta: emitting {} stable words (total {}, buffer {}): '{}'",
+                           new_words.len(), total_words, WORD_BUFFER_SIZE, delta);
+                    (delta, safe_to_emit)
+                } else {
+                    // No stable words to emit yet (still in buffer zone)
+                    debug!("CTC word delta: no stable words yet (safe={}, last={}, total={})",
+                           safe_to_emit, last_count, total_words);
+                    (String::new(), last_count)
                 }
             } else {
-                text
+                // Transducer: emit full text (may revise history)
+                // Apply punctuation to full text
+                let punctuated = if let Some(ref punct) = punctuation {
+                    if let Ok(punct_guard) = punct.lock() {
+                        let result = punct_guard.add_punctuation(&text);
+                        debug!("Punctuated streaming text: '{}' -> '{}'", text, result);
+                        result
+                    } else {
+                        text
+                    }
+                } else {
+                    text
+                };
+                (punctuated, 0)
             };
 
-            let result = AsrResult {
-                session_id,
-                text: punctuated_text,
-                is_final: false,
-                confidence: None,
-            };
+            // Update session's word count for CTC models
+            if is_ctc_model && new_word_count > processing_result.last_emitted_word_count {
+                if let Ok(mut sessions) = active_sessions.try_write() {
+                    if let Some(session) = sessions.get_mut(&session_id) {
+                        session.last_emitted_word_count = new_word_count;
+                    }
+                }
+            }
 
-            if let Err(e) = result_sender.send(result) {
-                warn!("Failed to send ASR result for session {}: {}", session_id, e);
+            // Only send if we have text to emit
+            if !text_to_emit.trim().is_empty() {
+                let result = AsrResult {
+                    session_id,
+                    text: text_to_emit,
+                    is_final: false,
+                    confidence: None,
+                };
+
+                if let Err(e) = result_sender.send(result) {
+                    warn!("Failed to send ASR result for session {}: {}", session_id, e);
+                }
             }
         }
 
