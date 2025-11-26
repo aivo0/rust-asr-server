@@ -194,6 +194,7 @@ impl PerformanceAnalyzer {
             ModelType::Transducer => 800,
             ModelType::Ctc => 600,
             ModelType::NemoCtc => 500, // Optimized streaming CTC model
+            ModelType::ParakeetEOU => 500, // Parakeet realtime EOU model
         }
     }
 
@@ -201,6 +202,7 @@ impl PerformanceAnalyzer {
         match model_type {
             ModelType::Whisper => 0.93, // Generally high accuracy
             ModelType::NemoTransducer => 0.90, // Parakeet TDT high accuracy
+            ModelType::ParakeetEOU => 0.88, // Parakeet realtime EOU model
             ModelType::Transducer => 0.88,
             ModelType::NemoCtc => 0.87, // NeMo Fast Conformer CTC - optimized streaming
             ModelType::Ctc => 0.85,

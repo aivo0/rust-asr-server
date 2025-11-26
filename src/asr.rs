@@ -1,4 +1,5 @@
 use crate::config::{Config, AsrConfig, LanguageModel, ModelType, PseudoStreamingConfig, MergeAlgorithm};
+use crate::parakeet_backend::{ParakeetPool, ParakeetRecognizer};
 // use crate::vad::{VadService, VadResult};  // Temporarily disabled due to sherpa-rs update
 
 // Temporary dummy types for VAD (disabled due to sherpa-rs update)
@@ -75,6 +76,7 @@ pub struct AsrService {
     config: Arc<AsrConfig>,
     active_sessions: Arc<RwLock<HashMap<Uuid, AsrSession>>>,
     recognizer_pools: Arc<HashMap<String, Vec<Arc<Mutex<Option<OnlineRecognizer>>>>>>,
+    parakeet_pools: Arc<HashMap<String, Arc<ParakeetPool>>>,
     _processing_pool: Arc<rayon::ThreadPool>,
     vad_service: VadService,
 }
@@ -231,6 +233,10 @@ pub enum SessionMode {
     OfflineBuffered {
         buffer_size_seconds: f32,
         pseudo_streaming_config: Option<PseudoStreamingConfig>,
+    },
+    ParakeetStreaming {
+        recognizer: Arc<ParakeetRecognizer>,
+        chunk_size: usize,
     },
 }
 
@@ -454,6 +460,9 @@ impl AsrService {
             ModelType::NemoTransducer => {
                 anyhow::bail!("NeMo Transducer models require offline processing and are not supported in online mode")
             }
+            ModelType::ParakeetEOU => {
+                anyhow::bail!("Parakeet EOU models use custom streaming and are not supported in online mode")
+            }
         }
 
     }
@@ -551,28 +560,46 @@ impl AsrService {
         // Create pools of recognizers for all streaming languages (Transducer/CTC)
         let num_recognizers = config.processing.processing_threads;
         let mut recognizer_pools: HashMap<String, Vec<Arc<Mutex<Option<OnlineRecognizer>>>>> = HashMap::new();
+        let mut parakeet_pools: HashMap<String, Arc<ParakeetPool>> = HashMap::new();
 
         // Iterate through all configured models and create pools for streaming types
         for (lang_code, model) in &config.asr.models {
-            if matches!(model.model_type, ModelType::Transducer | ModelType::Ctc | ModelType::NemoCtc) {
-                info!("Initializing recognizer pool for language '{}' ({})", lang_code, model.name);
-                let mut pool = Vec::with_capacity(num_recognizers);
+            match model.model_type {
+                ModelType::Transducer | ModelType::Ctc | ModelType::NemoCtc => {
+                    info!("Initializing recognizer pool for language '{}' ({})", lang_code, model.name);
+                    let mut pool = Vec::with_capacity(num_recognizers);
 
-                for i in 0..num_recognizers {
-                    let recognizer = match Self::try_create_online_recognizer(&config.asr, model) {
-                        Ok(rec) => {
-                            info!("Created recognizer {} of {} for language '{}'", i + 1, num_recognizers, lang_code);
-                            Some(rec)
+                    for i in 0..num_recognizers {
+                        let recognizer = match Self::try_create_online_recognizer(&config.asr, model) {
+                            Ok(rec) => {
+                                info!("Created recognizer {} of {} for language '{}'", i + 1, num_recognizers, lang_code);
+                                Some(rec)
+                            }
+                            Err(e) => {
+                                warn!("Failed to create recognizer {} for language '{}': {}. This worker will be disabled.", i + 1, lang_code, e);
+                                None
+                            }
+                        };
+                        pool.push(Arc::new(Mutex::new(recognizer)));
+                    }
+
+                    recognizer_pools.insert(lang_code.clone(), pool);
+                }
+                ModelType::ParakeetEOU => {
+                    info!("Initializing Parakeet EOU pool for language '{}' ({})", lang_code, model.name);
+                    // Use 2 recognizers for Parakeet to balance load
+                    let parakeet_pool_size = 2;
+                    match ParakeetPool::new(&model.model_path, parakeet_pool_size) {
+                        Ok(pool) => {
+                            info!("Created Parakeet pool with {} recognizers for language '{}'", parakeet_pool_size, lang_code);
+                            parakeet_pools.insert(lang_code.clone(), Arc::new(pool));
                         }
                         Err(e) => {
-                            warn!("Failed to create recognizer {} for language '{}': {}. This worker will be disabled.", i + 1, lang_code, e);
-                            None
+                            error!("Failed to create Parakeet pool for language '{}': {}", lang_code, e);
                         }
-                    };
-                    pool.push(Arc::new(Mutex::new(recognizer)));
+                    }
                 }
-
-                recognizer_pools.insert(lang_code.clone(), pool);
+                _ => {}
             }
         }
 
@@ -580,6 +607,7 @@ impl AsrService {
             config: Arc::new(config.asr.clone()),
             active_sessions: Arc::new(RwLock::new(HashMap::new())),
             recognizer_pools: Arc::new(recognizer_pools),
+            parakeet_pools: Arc::new(parakeet_pools),
             _processing_pool: Arc::new(processing_pool),
             vad_service,
         };
@@ -630,6 +658,24 @@ impl AsrService {
                     }
                     None => {
                         warn!("No recognizer pool found for language '{}' - session will run without ASR", language);
+                        None
+                    }
+                }
+            }
+            ModelType::ParakeetEOU => {
+                // Parakeet EOU streaming model
+                match self.parakeet_pools.get(language) {
+                    Some(pool) => {
+                        let recognizer = pool.get_recognizer();
+                        let chunk_size = recognizer.chunk_size();
+                        info!("Created Parakeet streaming session for: {} ({}) with language '{}'", session_id, model.name, language);
+                        Some(SessionMode::ParakeetStreaming {
+                            recognizer,
+                            chunk_size,
+                        })
+                    }
+                    None => {
+                        warn!("No Parakeet pool found for language '{}' - session will run without ASR", language);
                         None
                     }
                 }
@@ -711,6 +757,39 @@ impl AsrService {
 
         // Handle different session modes
         match &session.mode {
+            Some(SessionMode::ParakeetStreaming { recognizer, chunk_size }) => {
+                // Parakeet streaming - process in fixed-size chunks
+                let chunk_size = *chunk_size;
+                let recognizer = recognizer.clone();
+                let result_sender = session.result_sender.clone();
+
+                // Process all complete chunks
+                while session.accumulated_samples.len() >= chunk_size {
+                    let chunk: Vec<f32> = session.accumulated_samples.drain(0..chunk_size).collect();
+
+                    let recognizer_clone = recognizer.clone();
+                    let result_sender_clone = result_sender.clone();
+
+                    tokio::spawn(async move {
+                        match recognizer_clone.transcribe_chunk(&chunk, false) {
+                            Ok(text) => {
+                                if !text.trim().is_empty() {
+                                    let result = AsrResult {
+                                        session_id,
+                                        text,
+                                        is_final: false,
+                                        confidence: None,
+                                    };
+                                    let _ = result_sender_clone.send(result);
+                                }
+                            }
+                            Err(e) => {
+                                error!("Parakeet transcription failed for session {}: {}", session_id, e);
+                            }
+                        }
+                    });
+                }
+            }
             Some(SessionMode::OnlineStreaming { .. }) => {
                 // Online streaming - process immediately
                 let vad_result = match self.vad_service.process_audio(session_id, audio_chunk.data.clone()) {
@@ -955,6 +1034,10 @@ impl AsrService {
                 match sessions.get(&session_id) {
                     Some(session) => {
                         match &session.mode {
+                            Some(SessionMode::ParakeetStreaming { .. }) => {
+                                // Parakeet streaming is handled in process_audio, not here
+                                String::new()
+                            }
                             Some(SessionMode::OnlineStreaming { stream }) => {
                                 unsafe {
                                     let stream_ptr = stream.stream;

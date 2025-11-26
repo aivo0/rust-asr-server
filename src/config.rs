@@ -19,6 +19,7 @@ pub enum ModelType {
     NemoCtc,
     Whisper,
     NemoTransducer,
+    ParakeetEOU,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

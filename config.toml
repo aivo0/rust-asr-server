@@ -14,7 +14,7 @@ language_code = "et"
 sample_rate = 22050
 
 [asr]
-default_language = "et"
+default_language = "en"
 provider = "cpu"
 num_threads = 4
 sample_rate = 16000
@@ -36,14 +36,10 @@ language_code = "et"
 model_type = "Transducer"
 
 [asr.models.en]
-model_path = "./models/fastconformer-en-80ms-transducer/encoder.onnx"
-encoder_path = "./models/fastconformer-en-80ms-transducer/encoder.onnx"
-decoder_path = "./models/fastconformer-en-80ms-transducer/decoder.onnx"
-joiner_path = "./models/fastconformer-en-80ms-transducer/joiner.onnx"
-tokens_path = "./models/fastconformer-en-80ms-transducer/tokens.txt"
-name = "English FastConformer Streaming 80ms (with punctuation)"
+model_path = "./models/parakeet-realtime-eou-120m-v1-onnx"
+name = "Parakeet Realtime EOU 120M v1 (English)"
 language_code = "en"
-model_type = "Transducer"
+model_type = "ParakeetEOU"
 sample_rate = 16000
 
 # [asr.models.ru]

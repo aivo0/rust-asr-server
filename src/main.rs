@@ -11,20 +11,9 @@ use tower_http::{cors::CorsLayer, trace::TraceLayer};
 use tracing::info;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-pub mod config;
-pub mod asr;
-pub mod tts;
-pub mod websocket;
-pub mod tts_websocket;
-pub mod vad;
-pub mod audio_utils;
-pub mod benchmark;
-pub mod pseudo_streaming;
-pub mod performance_analysis;
-
-use config::Config;
-use websocket::handle_websocket;
-use tts_websocket::handle_tts_websocket;
+use rust_asr_server::{Config, asr, tts};
+use rust_asr_server::websocket::handle_websocket;
+use rust_asr_server::tts_websocket::handle_tts_websocket;
 
 #[derive(Clone)]
 struct AppState {

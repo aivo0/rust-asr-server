@@ -8,6 +8,7 @@ pub mod pseudo_streaming;
 pub mod performance_analysis;
 pub mod tts;
 pub mod tts_websocket;
+pub mod parakeet_backend;
 
 pub use config::{Config, AsrConfig, TtsConfig, LanguageModel, VoiceModel, ModelType};
 pub use asr::AsrService;
@@ -17,3 +18,4 @@ pub use audio_utils::AudioConverter;
 pub use benchmark::WhisperBenchmark;
 pub use pseudo_streaming::{PseudoStreamingConfig, PseudoStreamingProcessor, StreamingResult};
 pub use performance_analysis::{PerformanceAnalyzer, ModelRecommendations, ModelPerformanceProfile};
+pub use parakeet_backend::{ParakeetPool, ParakeetRecognizer};

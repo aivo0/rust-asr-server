@@ -19,6 +19,7 @@ futures-util = "0.3"
 
 # ASR and audio processing
 sherpa-rs = { git = "https://github.com/thewh1teagle/sherpa-rs.git", rev = "6b17eb37", features = ["download-binaries", "sys", "tts"] }
+parakeet-rs = { git = "https://github.com/altunenes/parakeet-rs.git" }
 hound = "3.5"
 
 # Audio format conversion and processing
