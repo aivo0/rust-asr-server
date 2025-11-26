@@ -51,12 +51,20 @@ sample_rate = 16000
 # sample_rate = 8000
 # Note: Temporarily disabled due to 'encoder_dims' metadata issue causing server crash
 
+[asr.models.fastconformer_en_1040ms]
+model_path = "./models/fastconformer-en-1040ms-transducer/encoder.onnx"
+tokens_path = "./models/fastconformer-en-1040ms-transducer/tokens.txt"
+name = "FastConformer English Streaming 1040ms (with punctuation)"
+language_code = "en"
+model_type = "Transducer"
+sample_rate = 16000
+
 [asr.models.parakeet_tdt_v3]
 model_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/encoder.int8.onnx"
 tokens_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/tokens.txt"
 encoder_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/encoder.int8.onnx"
 decoder_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/decoder.int8.onnx"
-joiner_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/joiner.int8.onnx"
+joiner_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/joiner.onnx"
 name = "Parakeet TDT v3 (25 European languages)"
 language_code = "auto"
 model_type = "NemoTransducer"

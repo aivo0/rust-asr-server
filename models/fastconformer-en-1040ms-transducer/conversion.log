@@ -1,0 +1,733 @@
+[0;93m2025-11-26 13:35:23.205384633 [W:onnxruntime:Default, device_discovery.cc:164 DiscoverDevicesForPlatform] GPU device discovery failed: device_discovery.cc:89 ReadFileContents Failed to open file: "/sys/class/drm/card0/device/vendor"[m
+Loading model: stt_en_fastconformer_hybrid_large_streaming_1040ms
+[NeMo I 2025-11-26 13:35:24 cloud:68] Downloading from: https://api.ngc.nvidia.com/v2/models/nvidia/nemo/stt_en_fastconformer_hybrid_large_streaming_1040ms/versions/1.20.0/files/stt_en_fastconformer_hybrid_large_streaming_1040ms.nemo to /home/aivo/.cache/torch/NeMo/NeMo_2.0.0/stt_en_fastconformer_hybrid_large_streaming_1040ms/666909d8ac36ad698d0451f58f12594c/stt_en_fastconformer_hybrid_large_streaming_1040ms.nemo
+[NeMo I 2025-11-26 13:35:46 common:826] Instantiating model from pre-trained checkpoint
+[NeMo I 2025-11-26 13:35:47 mixins:173] Tokenizer SentencePieceTokenizer initialized with 1024 tokens
+[NeMo W 2025-11-26 13:35:48 modelPT:176] If you intend to do training or fine-tuning, please call the ModelPT.setup_training_data() method and provide a valid configuration file to setup the train data loader.
+    Train config : 
+    manifest_filepath:
+    - - /raid/local//bucket1/tarred_audio_manifest.json
+    - - /raid/local//bucket2/tarred_audio_manifest.json
+    - - /raid/local//bucket3/tarred_audio_manifest.json
+    - - /raid/local//bucket4/tarred_audio_manifest.json
+    - - /raid/local//bucket5/tarred_audio_manifest.json
+    - - /raid/local//bucket6/tarred_audio_manifest.json
+    - - /raid/local//bucket7/tarred_audio_manifest.json
+    - - /raid/local//bucket8/tarred_audio_manifest.json
+    sample_rate: 16000
+    batch_size: 1
+    shuffle: true
+    num_workers: 4
+    pin_memory: true
+    use_start_end_token: false
+    trim_silence: false
+    max_duration: 25
+    min_duration: 0.1
+    is_tarred: true
+    tarred_audio_filepaths:
+    - - /data2/nemo_asr/nemo_asr_set_3.0//bucket1/audio__OP_0..8191_CL_.tar
+    - - /data2/nemo_asr/nemo_asr_set_3.0//bucket2/audio__OP_0..8191_CL_.tar
+    - - /data2/nemo_asr/nemo_asr_set_3.0//bucket3/audio__OP_0..8191_CL_.tar
+    - - /data2/nemo_asr/nemo_asr_set_3.0//bucket4/audio__OP_0..8191_CL_.tar
+    - - /data2/nemo_asr/nemo_asr_set_3.0//bucket5/audio__OP_0..8191_CL_.tar
+    - - /data2/nemo_asr/nemo_asr_set_3.0//bucket6/audio__OP_0..8191_CL_.tar
+    - - /data2/nemo_asr/nemo_asr_set_3.0//bucket7/audio__OP_0..8191_CL_.tar
+    - - /data2/nemo_asr/nemo_asr_set_3.0//bucket8/audio__OP_0..8191_CL_.tar
+    shuffle_n: 2048
+    bucketing_strategy: fully_randomized
+    bucketing_batch_size:
+    - 72
+    - 64
+    - 56
+    - 48
+    - 40
+    - 32
+    - 24
+    - 16
+    
+[NeMo W 2025-11-26 13:35:48 modelPT:183] If you intend to do validation, please call the ModelPT.setup_validation_data() or ModelPT.setup_multiple_validation_data() method and provide a valid configuration file to setup the validation data loader(s). 
+    Validation config : 
+    manifest_filepath:
+    - /manifests/librispeech/librivox-dev-other.json
+    - /manifests/librispeech/librivox-dev-clean.json
+    - /manifests/librispeech/librivox-test-other.json
+    - /manifests/librispeech/librivox-test-clean.json
+    sample_rate: 16000
+    batch_size: 16
+    shuffle: false
+    num_workers: 8
+    pin_memory: true
+    use_start_end_token: false
+    
+[NeMo W 2025-11-26 13:35:48 modelPT:189] Please call the ModelPT.setup_test_data() or ModelPT.setup_multiple_test_data() method and provide a valid configuration file to setup the test data loader(s).
+    Test config : 
+    manifest_filepath:
+    - /manifests/librispeech/librivox-dev-other.json
+    - /manifests/librispeech/librivox-dev-clean.json
+    - /manifests/librispeech/librivox-test-other.json
+    - /manifests/librispeech/librivox-test-clean.json
+    sample_rate: 16000
+    batch_size: 16
+    shuffle: false
+    num_workers: 8
+    pin_memory: true
+    use_start_end_token: false
+    
+[NeMo I 2025-11-26 13:35:48 features:305] PADDING: 0
+[NeMo W 2025-11-26 13:35:48 nemo_logging:349] /home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/venv/lib/python3.10/site-packages/torch/nn/modules/rnn.py:82: UserWarning: dropout option adds dropout after all but last recurrent layer, so non-zero dropout expects num_layers greater than 1, but got dropout=0.2 and num_layers=1
+      warnings.warn("dropout option adds dropout after all but last "
+    
+[NeMo I 2025-11-26 13:35:48 rnnt_models:225] Using RNNT Loss : warprnnt_numba
+    Loss warprnnt_numba_kwargs: {'fastemit_lambda': 0.001, 'clamp': -1.0}
+[NeMo I 2025-11-26 13:35:48 rnnt_models:225] Using RNNT Loss : warprnnt_numba
+    Loss warprnnt_numba_kwargs: {'fastemit_lambda': 0.001, 'clamp': -1.0}
+[NeMo W 2025-11-26 13:35:48 rnnt_loop_labels_computer:270] No conditional node support for Cuda.
+    Cuda graphs with while loops are disabled, decoding speed will be slower
+    Reason: CUDA is not available
+[NeMo I 2025-11-26 13:35:49 rnnt_models:225] Using RNNT Loss : warprnnt_numba
+    Loss warprnnt_numba_kwargs: {'fastemit_lambda': 0.001, 'clamp': -1.0}
+[NeMo W 2025-11-26 13:35:49 rnnt_loop_labels_computer:270] No conditional node support for Cuda.
+    Cuda graphs with while loops are disabled, decoding speed will be slower
+    Reason: CUDA is not available
+[NeMo I 2025-11-26 13:35:49 save_restore_connector:275] Model EncDecHybridRNNTCTCBPEModel was successfully restored from /home/aivo/.cache/torch/NeMo/NeMo_2.0.0/stt_en_fastconformer_hybrid_large_streaming_1040ms/666909d8ac36ad698d0451f58f12594c/stt_en_fastconformer_hybrid_large_streaming_1040ms.nemo.
+Saved to tokens.txt
+[NeMo I 2025-11-26 13:35:49 hybrid_rnnt_ctc_bpe_models:431] No `decoding_cfg` passed when changing decoding strategy, using internal config
+[NeMo I 2025-11-26 13:35:49 rnnt_models:225] Using RNNT Loss : warprnnt_numba
+    Loss warprnnt_numba_kwargs: {'fastemit_lambda': 0.001, 'clamp': -1.0}
+[NeMo W 2025-11-26 13:35:49 rnnt_loop_labels_computer:270] No conditional node support for Cuda.
+    Cuda graphs with while loops are disabled, decoding speed will be slower
+    Reason: CUDA is not available
+[NeMo I 2025-11-26 13:35:49 hybrid_rnnt_ctc_bpe_models:469] Changed decoding strategy of the RNNT decoder to 
+    model_type: rnnt
+    strategy: greedy_batch
+    compute_hypothesis_token_set: false
+    preserve_alignments: null
+    confidence_cfg:
+      preserve_frame_confidence: false
+      preserve_token_confidence: false
+      preserve_word_confidence: false
+      exclude_blank: true
+      aggregation: min
+      tdt_include_duration: false
+      method_cfg:
+        name: entropy
+        entropy_type: tsallis
+        alpha: 0.33
+        entropy_norm: exp
+        temperature: DEPRECATED
+    fused_batch_size: null
+    compute_timestamps: null
+    compute_langs: false
+    word_seperator: ' '
+    rnnt_timestamp_type: all
+    greedy:
+      max_symbols_per_step: 10
+      preserve_alignments: false
+      preserve_frame_confidence: false
+      tdt_include_duration_confidence: false
+      confidence_method_cfg:
+        name: entropy
+        entropy_type: tsallis
+        alpha: 0.33
+        entropy_norm: exp
+        temperature: DEPRECATED
+      loop_labels: true
+      use_cuda_graph_decoder: true
+      max_symbols: 10
+    beam:
+      beam_size: 5
+      search_type: default
+      score_norm: true
+      return_best_hypothesis: false
+      tsd_max_sym_exp_per_step: 50
+      alsd_max_target_len: 2.0
+      nsc_max_timesteps_expansion: 1
+      nsc_prefix_alpha: 1
+      maes_num_steps: 2
+      maes_prefix_alpha: 1
+      maes_expansion_gamma: 2.3
+      maes_expansion_beta: 2
+      language_model: null
+      softmax_temperature: 1.0
+      preserve_alignments: false
+      ngram_lm_model: null
+      ngram_lm_alpha: 0.0
+      hat_subtract_ilm: false
+      hat_ilm_weight: 0.0
+      tsd_max_sym_exp: 50
+    temperature: 1.0
+    durations: []
+    big_blank_durations: []
+    
+chunk_size 112
+pre_encode_cache_size 9
+window_size 121
+[NeMo I 2025-11-26 13:35:49 hybrid_rnnt_ctc_bpe_models:431] No `decoding_cfg` passed when changing decoding strategy, using internal config
+[NeMo I 2025-11-26 13:35:49 rnnt_models:225] Using RNNT Loss : warprnnt_numba
+    Loss warprnnt_numba_kwargs: {'fastemit_lambda': 0.001, 'clamp': -1.0}
+[NeMo W 2025-11-26 13:35:49 rnnt_loop_labels_computer:270] No conditional node support for Cuda.
+    Cuda graphs with while loops are disabled, decoding speed will be slower
+    Reason: CUDA is not available
+[NeMo I 2025-11-26 13:35:49 hybrid_rnnt_ctc_bpe_models:469] Changed decoding strategy of the RNNT decoder to 
+    model_type: rnnt
+    strategy: greedy_batch
+    compute_hypothesis_token_set: false
+    preserve_alignments: null
+    confidence_cfg:
+      preserve_frame_confidence: false
+      preserve_token_confidence: false
+      preserve_word_confidence: false
+      exclude_blank: true
+      aggregation: min
+      tdt_include_duration: false
+      method_cfg:
+        name: entropy
+        entropy_type: tsallis
+        alpha: 0.33
+        entropy_norm: exp
+        temperature: DEPRECATED
+    fused_batch_size: null
+    compute_timestamps: null
+    compute_langs: false
+    word_seperator: ' '
+    rnnt_timestamp_type: all
+    greedy:
+      max_symbols_per_step: 10
+      preserve_alignments: false
+      preserve_frame_confidence: false
+      tdt_include_duration_confidence: false
+      confidence_method_cfg:
+        name: entropy
+        entropy_type: tsallis
+        alpha: 0.33
+        entropy_norm: exp
+        temperature: DEPRECATED
+      loop_labels: true
+      use_cuda_graph_decoder: true
+      max_symbols: 10
+    beam:
+      beam_size: 5
+      search_type: default
+      score_norm: true
+      return_best_hypothesis: false
+      tsd_max_sym_exp_per_step: 50
+      alsd_max_target_len: 2.0
+      nsc_max_timesteps_expansion: 1
+      nsc_prefix_alpha: 1
+      maes_num_steps: 2
+      maes_prefix_alpha: 1
+      maes_expansion_gamma: 2.3
+      maes_expansion_beta: 2
+      language_model: null
+      softmax_temperature: 1.0
+      preserve_alignments: false
+      ngram_lm_model: null
+      ngram_lm_alpha: 0.0
+      hat_subtract_ilm: false
+      hat_ilm_weight: 0.0
+      tsd_max_sym_exp: 50
+    temperature: 1.0
+    durations: []
+    big_blank_durations: []
+    
+[NeMo I 2025-11-26 13:35:49 asr_model:320] Caching support enabled: True
+[NeMo W 2025-11-26 13:35:49 nemo_logging:349] /home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/venv/lib/python3.10/site-packages/torch/onnx/utils.py:2082: UserWarning: No names were found for specified dynamic axes of provided input.Automatically generated names will be applied to each dynamic axes of input audio_signal
+      warnings.warn(
+    
+[NeMo W 2025-11-26 13:35:49 nemo_logging:349] /home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/venv/lib/python3.10/site-packages/torch/onnx/utils.py:2082: UserWarning: No names were found for specified dynamic axes of provided input.Automatically generated names will be applied to each dynamic axes of input length
+      warnings.warn(
+    
+[NeMo W 2025-11-26 13:35:49 nemo_logging:349] /home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/venv/lib/python3.10/site-packages/torch/onnx/utils.py:2082: UserWarning: No names were found for specified dynamic axes of provided input.Automatically generated names will be applied to each dynamic axes of input cache_last_channel
+      warnings.warn(
+    
+[NeMo W 2025-11-26 13:35:49 nemo_logging:349] /home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/venv/lib/python3.10/site-packages/torch/onnx/utils.py:2082: UserWarning: No names were found for specified dynamic axes of provided input.Automatically generated names will be applied to each dynamic axes of input cache_last_time
+      warnings.warn(
+    
+[NeMo W 2025-11-26 13:35:49 nemo_logging:349] /home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/venv/lib/python3.10/site-packages/torch/onnx/utils.py:2082: UserWarning: No names were found for specified dynamic axes of provided input.Automatically generated names will be applied to each dynamic axes of input cache_last_channel_len
+      warnings.warn(
+    
+[NeMo W 2025-11-26 13:35:49 nemo_logging:349] /home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/venv/lib/python3.10/site-packages/torch/onnx/_internal/jit_utils.py:307: UserWarning: Constant folding - Only steps=1 can be constant folded for opset >= 10 onnx::Slice op. Constant folding not applied. (Triggered internally at ../torch/csrc/jit/passes/onnx/constant_fold.cpp:179.)
+      _C._jit_pass_onnx_node_shape_type_inference(node, params_dict, opset_version)
+    
+[NeMo W 2025-11-26 13:35:49 nemo_logging:349] /home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/venv/lib/python3.10/site-packages/torch/onnx/symbolic_opset9.py:2174: FutureWarning: 'torch.onnx.symbolic_opset9._cast_Bool' is deprecated in version 2.0 and will be removed in the future. Please Avoid using this function and create a Cast node instead.
+      return fn(g, to_cast_func(g, input, False), to_cast_func(g, other, False))
+    
+[NeMo W 2025-11-26 13:35:53 nemo_logging:349] /home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/venv/lib/python3.10/site-packages/torch/onnx/utils.py:702: UserWarning: Constant folding - Only steps=1 can be constant folded for opset >= 10 onnx::Slice op. Constant folding not applied. (Triggered internally at ../torch/csrc/jit/passes/onnx/constant_fold.cpp:179.)
+      _C._jit_pass_onnx_graph_shape_type_inference(
+    
+[NeMo W 2025-11-26 13:35:54 nemo_logging:349] /home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/venv/lib/python3.10/site-packages/torch/onnx/utils.py:1209: UserWarning: Constant folding - Only steps=1 can be constant folded for opset >= 10 onnx::Slice op. Constant folding not applied. (Triggered internally at ../torch/csrc/jit/passes/onnx/constant_fold.cpp:179.)
+      _C._jit_pass_onnx_graph_shape_type_inference(
+    
+[NeMo I 2025-11-26 13:35:55 exportable:135] Successfully exported ConformerEncoder to encoder.onnx
+[NeMo W 2025-11-26 13:35:55 nemo_logging:349] /home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/venv/lib/python3.10/site-packages/torch/onnx/utils.py:2082: UserWarning: No names were found for specified dynamic axes of provided input.Automatically generated names will be applied to each dynamic axes of input targets
+      warnings.warn(
+    
+[NeMo W 2025-11-26 13:35:55 nemo_logging:349] /home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/venv/lib/python3.10/site-packages/torch/onnx/utils.py:2082: UserWarning: No names were found for specified dynamic axes of provided input.Automatically generated names will be applied to each dynamic axes of input target_length
+      warnings.warn(
+    
+[NeMo W 2025-11-26 13:35:55 nemo_logging:349] /home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/venv/lib/python3.10/site-packages/torch/onnx/utils.py:2082: UserWarning: No names were found for specified dynamic axes of provided input.Automatically generated names will be applied to each dynamic axes of input states
+      warnings.warn(
+    
+[NeMo W 2025-11-26 13:35:55 nemo_logging:349] /home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/venv/lib/python3.10/site-packages/torch/onnx/symbolic_opset9.py:4661: UserWarning: Exporting a model to ONNX with a batch_size other than 1, with a variable length with LSTM can cause an error when running the ONNX model with a different batch size. Make sure to save the model with a batch size of 1, or define the initial states (h0/c0) as inputs of the model. 
+      warnings.warn(
+    
+[NeMo I 2025-11-26 13:35:55 exportable:135] Successfully exported RNNTDecoder to decoder.onnx
+[NeMo W 2025-11-26 13:35:55 nemo_logging:349] /home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/venv/lib/python3.10/site-packages/torch/onnx/utils.py:2082: UserWarning: No names were found for specified dynamic axes of provided input.Automatically generated names will be applied to each dynamic axes of input encoder_outputs
+      warnings.warn(
+    
+[NeMo W 2025-11-26 13:35:55 nemo_logging:349] /home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/venv/lib/python3.10/site-packages/torch/onnx/utils.py:2082: UserWarning: No names were found for specified dynamic axes of provided input.Automatically generated names will be applied to each dynamic axes of input decoder_outputs
+      warnings.warn(
+    
+[NeMo I 2025-11-26 13:35:55 exportable:135] Successfully exported RNNTJoint to joiner.onnx
+WARNING:root:Please consider to run pre-processing before quantization. Refer to example: https://github.com/microsoft/onnxruntime-inference-examples/blob/main/quantization/image_classification/cpu/ReadMe.md 
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/pre_encode/conv/conv.0/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/pre_encode/conv/conv.2/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/pre_encode/conv/conv.5/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/Tile_output_0', type is tensor_type {
+  elem_type: 9
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.0/self_attn/Slice_2_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.0/conv/depthwise_conv/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 3
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.1/self_attn/Slice_2_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.1/conv/depthwise_conv/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 3
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.2/self_attn/Slice_2_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.2/conv/depthwise_conv/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 3
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.3/self_attn/Slice_2_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.3/conv/depthwise_conv/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 3
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.4/self_attn/Slice_2_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.4/conv/depthwise_conv/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 3
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.5/self_attn/Slice_2_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.5/conv/depthwise_conv/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 3
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.6/self_attn/Slice_2_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.6/conv/depthwise_conv/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 3
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.7/self_attn/Slice_2_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.7/conv/depthwise_conv/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 3
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.8/self_attn/Slice_2_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.8/conv/depthwise_conv/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 3
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.9/self_attn/Slice_2_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.9/conv/depthwise_conv/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 3
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.10/self_attn/Slice_2_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.10/conv/depthwise_conv/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 3
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.11/self_attn/Slice_2_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.11/conv/depthwise_conv/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 3
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.12/self_attn/Slice_2_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.12/conv/depthwise_conv/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 3
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.13/self_attn/Slice_2_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.13/conv/depthwise_conv/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 3
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.14/self_attn/Slice_2_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.14/conv/depthwise_conv/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 3
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.15/self_attn/Slice_2_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.15/conv/depthwise_conv/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 3
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.16/self_attn/Slice_2_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 4
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Inference failed or unsupported type to quantize for tensor '/layers.16/conv/depthwise_conv/Slice_output_0', type is tensor_type {
+  elem_type: 7
+  shape {
+    dim {
+      dim_value: 3
+    }
+    dim {
+      dim_value: 2
+    }
+  }
+}
+.
+WARNING:root:Please consider to run pre-processing before quantization. Refer to example: https://github.com/microsoft/onnxruntime-inference-examples/blob/main/quantization/image_classification/cpu/ReadMe.md 
+WARNING:root:Please consider to run pre-processing before quantization. Refer to example: https://github.com/microsoft/onnxruntime-inference-examples/blob/main/quantization/image_classification/cpu/ReadMe.md 
+{'vocab_size': 1024, 'window_size': 121, 'chunk_shift': 112, 'normalize_type': '', 'cache_last_channel_dim1': 17, 'cache_last_channel_dim2': 70, 'cache_last_channel_dim3': 512, 'cache_last_time_dim1': 17, 'cache_last_time_dim2': 512, 'cache_last_time_dim3': 8, 'pred_rnn_layers': 1, 'pred_hidden': 640, 'subsampling_factor': 8, 'model_type': 'EncDecHybridRNNTCTCBPEModel', 'version': '1', 'model_author': 'NeMo', 'url': 'https://catalog.ngc.nvidia.com/orgs/nvidia/teams/nemo/models/stt_en_fastconformer_hybrid_large_streaming_1040ms', 'comment': 'Only the transducer branch is exported'}
