@@ -19,3 +19,5 @@ models/**/*.txt filter=lfs diff=lfs merge=lfs -text
 models/**/*.model filter=lfs diff=lfs merge=lfs -text
 models/fastconformer-en-1040ms-transducer/*.onnx filter=lfs diff=lfs merge=lfs -text
 models/fastconformer-en-1040ms-transducer/tokens.txt filter=lfs diff=lfs merge=lfs -text
+models/sherpa-onnx-online-punct-en-2024-08-06/*.onnx filter=lfs diff=lfs merge=lfs -text
+models/sherpa-onnx-online-punct-en-2024-08-06/*.vocab filter=lfs diff=lfs merge=lfs -text
