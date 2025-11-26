@@ -17,7 +17,10 @@ This server follows the optimal pattern for streaming ASR:
 - 📡 **WebSocket Streaming**: Real-time audio streaming and transcription results
 - 🎯 **Sherpa-ONNX Integration**: Real sherpa-onnx with Estonian-English streaming zipformer model
 - 🎙️ **Whisper Support**: OpenAI Whisper Large-v3 and Turbo models for offline transcription
+- 🎯 **Parakeet EOU Support**: NVIDIA Parakeet Realtime EOU 120M for low-latency English streaming
+- 🎯 **FastConformer Support**: NVIDIA FastConformer streaming models (80ms/1040ms latency)
 - 🎯 **Parakeet TDT Support**: NVIDIA Parakeet TDT 0.6B-v3 model for 25 European languages
+- ✏️ **Automatic Punctuation**: CT-Transformer punctuation model adds commas, periods, and capitalization
 - 🌍 **Multi-Language**: Estonian, English, Russian, Ukrainian, and 21 more European languages
 - 🎵 **Multi-Format Audio**: Support for Opus, FLAC, WAV, MP3, and AAC audio formats
 - 🛡️ **Safe & Fast**: Built with Rust for memory safety and performance
@@ -83,9 +86,16 @@ For batch transcription of audio files using Whisper models:
    {
      "type": "start",
      "sample_rate": 16000,
-     "format": "pcm"
+     "format": "pcm",
+     "language": "en"
    }
    ```
+
+   Available `language` values:
+   - `en` - English (Parakeet EOU 120M, low-latency streaming)
+   - `et` - Estonian/English (Zipformer bilingual)
+   - `fastconformer_en_1040ms` - English (FastConformer 1040ms latency, high accuracy)
+   - `parakeet_tdt_v3` - Auto-detect (25 European languages)
 
 2. **Send Audio:**
    ```json
@@ -196,11 +206,21 @@ models/
 │   ├── decoder.onnx
 │   ├── joiner.onnx
 │   └── tokens.txt
-├── streaming-zipformer-en-2023-06-26/        # English (download from sherpa-onnx)
-│   ├── encoder-epoch-99-avg-1-chunk-16-left-128.onnx
-│   ├── tokens.txt
-│   └── bpe.model
-├── sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/  # Parakeet (download from sherpa-onnx)
+├── parakeet-realtime-eou-120m-v1-onnx/       # Parakeet EOU (English streaming)
+│   └── ...
+├── fastconformer-en-80ms-transducer/         # FastConformer 80ms (with punctuation)
+│   ├── encoder.onnx
+│   ├── decoder.onnx
+│   ├── joiner.onnx
+│   └── tokens.txt
+├── fastconformer-en-1040ms-transducer/       # FastConformer 1040ms (high accuracy)
+│   ├── encoder.onnx
+│   ├── decoder.onnx
+│   ├── joiner.onnx
+│   └── tokens.txt
+├── sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12/  # Punctuation model
+│   └── model.onnx
+├── sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/  # Parakeet TDT (25 languages)
 │   ├── encoder.int8.onnx
 │   ├── decoder.int8.onnx
 │   ├── joiner.int8.onnx
@@ -230,18 +250,91 @@ mv sherpa-onnx-whisper-turbo models/whisper-turbo
 
 **Note:** Whisper models in sherpa-onnx process only the first 30 seconds of audio due to architectural limitations.
 
+### Punctuation Model
+
+The server supports automatic punctuation restoration using a CT-Transformer model. This adds commas, periods, question marks, and proper capitalization to ASR output.
+
+```bash
+# Download CT-Transformer punctuation model (bilingual EN/ZH, ~294MB)
+wget https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12.tar.bz2
+tar xvf sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12.tar.bz2
+mv sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12 models/
+```
+
+**Note:** The English-only model (`sherpa-onnx-online-punct-en-2024-08-06`) uses a different architecture (CNN-BiLSTM) that is not compatible with the current sherpa-rs bindings. Use the CT-Transformer model instead.
+
+### FastConformer Models
+
+NVIDIA FastConformer streaming models with different latency configurations:
+
+```bash
+# The 80ms model with punctuation is included in models/fastconformer-en-80ms-transducer/
+# (converted from nvidia/stt_en_fastconformer_hybrid_medium_streaming_80ms_pc)
+
+# The 1040ms model (higher accuracy, no built-in punctuation) is included in:
+# models/fastconformer-en-1040ms-transducer/
+# (converted from nvidia/stt_en_fastconformer_hybrid_large_streaming_1040ms)
+```
+
+**Note:** The 1040ms model doesn't have built-in punctuation support (NVIDIA doesn't offer a `_pc` variant for 1040ms). Enable the punctuation post-processor in config to add punctuation.
+
+### Parakeet EOU Model
+
+NVIDIA Parakeet Realtime EOU 120M for low-latency English streaming:
+
+```bash
+# Download from HuggingFace or use the included model
+# Place in: models/parakeet-realtime-eou-120m-v1-onnx/
+```
+
 ## Configuration
 
 Create a `config.toml` file or set `ASR_CONFIG` environment variable:
 
 ```toml
-bind_address = "127.0.0.1:8080"
+bind_address = "127.0.0.1:8081"
 
 [asr]
-model_path = "./models/streaming-zipformer-large.et-en/encoder.onnx"
-tokens_path = "./models/streaming-zipformer-large.et-en/tokens.txt"
+default_language = "en"
 provider = "cpu"
 num_threads = 4
+sample_rate = 16000
+
+# Punctuation post-processing (adds commas, periods, capitalization)
+[asr.punctuation]
+enabled = true
+model_path = "./models/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12/model.onnx"
+num_threads = 2
+
+# Pseudo-streaming for offline models (Whisper, NeMo)
+[asr.pseudo_streaming]
+enabled = true
+chunk_duration_seconds = 1.6
+total_buffer_seconds = 4.0
+
+# Estonian/English streaming model
+[asr.models.et]
+model_path = "./models/streaming-zipformer-large.et-en/encoder.onnx"
+tokens_path = "./models/streaming-zipformer-large.et-en/tokens.txt"
+name = "Estonian/English Zipformer"
+language_code = "et"
+model_type = "Transducer"
+
+# English Parakeet EOU (low-latency streaming)
+[asr.models.en]
+model_path = "./models/parakeet-realtime-eou-120m-v1-onnx"
+name = "Parakeet Realtime EOU 120M v1 (English)"
+language_code = "en"
+model_type = "ParakeetEOU"
+sample_rate = 16000
+
+# English FastConformer 1040ms (high accuracy streaming)
+[asr.models.fastconformer_en_1040ms]
+model_path = "./models/fastconformer-en-1040ms-transducer/encoder.onnx"
+tokens_path = "./models/fastconformer-en-1040ms-transducer/tokens.txt"
+name = "FastConformer English Streaming 1040ms"
+language_code = "en"
+model_type = "Transducer"
 sample_rate = 16000
 
 [audio]
@@ -260,11 +353,12 @@ session_timeout_seconds = 300
 
 ```
 src/
-├── main.rs          # Axum server setup and routing
-├── lib.rs           # Library exports
-├── config.rs        # Configuration management
-├── asr.rs           # ASR service with thread pool
-└── websocket.rs     # WebSocket message handling
+├── main.rs              # Axum server setup and routing
+├── lib.rs               # Library exports
+├── config.rs            # Configuration management (models, punctuation, pseudo-streaming)
+├── asr.rs               # ASR service with thread pool and punctuation integration
+├── parakeet_backend.rs  # Parakeet EOU model backend
+└── websocket.rs         # WebSocket message handling
 ```
 
 ## Sherpa-ONNX Integration

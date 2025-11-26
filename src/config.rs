@@ -70,6 +70,25 @@ impl Default for PseudoStreamingConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PunctuationConfig {
+    pub enabled: bool,
+    pub model_path: PathBuf,
+    pub bpe_vocab_path: PathBuf,
+    pub num_threads: Option<usize>,
+}
+
+impl Default for PunctuationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            model_path: PathBuf::from("./models/sherpa-onnx-online-punct-en-2024-08-06/model.onnx"),
+            bpe_vocab_path: PathBuf::from("./models/sherpa-onnx-online-punct-en-2024-08-06/bpe.vocab"),
+            num_threads: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AsrConfig {
     pub default_language: String,
     pub models: std::collections::HashMap<String, LanguageModel>,
@@ -77,6 +96,7 @@ pub struct AsrConfig {
     pub num_threads: usize,
     pub sample_rate: u32,
     pub pseudo_streaming: Option<PseudoStreamingConfig>,
+    pub punctuation: Option<PunctuationConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -257,6 +277,7 @@ impl Default for Config {
                 num_threads: 4,
                 sample_rate: 16000,
                 pseudo_streaming: Some(PseudoStreamingConfig::default()),
+                punctuation: None,
             },
             audio: AudioConfig {
                 buffer_size: 8192,

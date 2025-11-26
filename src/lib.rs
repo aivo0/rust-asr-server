@@ -9,6 +9,7 @@ pub mod performance_analysis;
 pub mod tts;
 pub mod tts_websocket;
 pub mod parakeet_backend;
+pub mod online_punctuation;
 
 pub use config::{Config, AsrConfig, TtsConfig, LanguageModel, VoiceModel, ModelType};
 pub use asr::AsrService;

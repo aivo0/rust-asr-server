@@ -1,4 +1,5 @@
 use crate::config::{Config, AsrConfig, LanguageModel, ModelType, PseudoStreamingConfig, MergeAlgorithm};
+use crate::online_punctuation::{OnlinePunctuation, OnlinePunctuationConfig};
 use crate::parakeet_backend::{ParakeetPool, ParakeetRecognizer};
 // use crate::vad::{VadService, VadResult};  // Temporarily disabled due to sherpa-rs update
 
@@ -79,6 +80,7 @@ pub struct AsrService {
     parakeet_pools: Arc<HashMap<String, Arc<ParakeetPool>>>,
     _processing_pool: Arc<rayon::ThreadPool>,
     vad_service: VadService,
+    punctuation: Option<Arc<Mutex<OnlinePunctuation>>>,
 }
 
 pub struct OnlineRecognizer {
@@ -603,6 +605,35 @@ impl AsrService {
             }
         }
 
+        // Initialize punctuation model if configured (English CNN-BiLSTM model)
+        let punctuation = if let Some(ref punct_config) = config.asr.punctuation {
+            if punct_config.enabled {
+                info!("Initializing English punctuation model from {:?}", punct_config.model_path);
+                let online_punct_config = OnlinePunctuationConfig {
+                    model_path: punct_config.model_path.to_string_lossy().to_string(),
+                    bpe_vocab_path: punct_config.bpe_vocab_path.to_string_lossy().to_string(),
+                    num_threads: punct_config.num_threads.map(|n| n as i32).unwrap_or(2),
+                    provider: config.asr.provider.clone(),
+                };
+                match OnlinePunctuation::new(online_punct_config) {
+                    Ok(punct) => {
+                        info!("English punctuation model initialized successfully");
+                        Some(Arc::new(Mutex::new(punct)))
+                    }
+                    Err(e) => {
+                        error!("Failed to initialize punctuation model: {}. Punctuation will be disabled.", e);
+                        None
+                    }
+                }
+            } else {
+                info!("Punctuation disabled in config");
+                None
+            }
+        } else {
+            debug!("No punctuation config found");
+            None
+        };
+
         let service = Self {
             config: Arc::new(config.asr.clone()),
             active_sessions: Arc::new(RwLock::new(HashMap::new())),
@@ -610,11 +641,28 @@ impl AsrService {
             parakeet_pools: Arc::new(parakeet_pools),
             _processing_pool: Arc::new(processing_pool),
             vad_service,
+            punctuation,
         };
 
         info!("ASR service initialized with {} recognizers and {} processing threads",
                num_recognizers, config.processing.processing_threads);
         Ok(service)
+    }
+
+    /// Apply punctuation to text if punctuation model is available
+    pub fn add_punctuation(&self, text: &str) -> String {
+        if text.trim().is_empty() {
+            return text.to_string();
+        }
+
+        if let Some(ref punct) = self.punctuation {
+            if let Ok(punct_guard) = punct.lock() {
+                let punctuated = punct_guard.add_punctuation(text);
+                debug!("Punctuated: '{}' -> '{}'", text, punctuated);
+                return punctuated;
+            }
+        }
+        text.to_string()
     }
 
     pub async fn create_session(&self) -> Result<(Uuid, mpsc::UnboundedReceiver<AsrResult>)> {
@@ -762,6 +810,7 @@ impl AsrService {
                 let chunk_size = *chunk_size;
                 let recognizer = recognizer.clone();
                 let result_sender = session.result_sender.clone();
+                let punctuation = self.punctuation.clone();
 
                 // Process all complete chunks
                 while session.accumulated_samples.len() >= chunk_size {
@@ -769,14 +818,26 @@ impl AsrService {
 
                     let recognizer_clone = recognizer.clone();
                     let result_sender_clone = result_sender.clone();
+                    let punct_clone = punctuation.clone();
 
                     tokio::spawn(async move {
                         match recognizer_clone.transcribe_chunk(&chunk, false) {
                             Ok(text) => {
                                 if !text.trim().is_empty() {
+                                    // Apply punctuation if available
+                                    let punctuated_text = if let Some(ref punct) = punct_clone {
+                                        if let Ok(mut punct_guard) = punct.lock() {
+                                            punct_guard.add_punctuation(&text)
+                                        } else {
+                                            text
+                                        }
+                                    } else {
+                                        text
+                                    };
+
                                     let result = AsrResult {
                                         session_id,
-                                        text,
+                                        text: punctuated_text,
                                         is_final: false,
                                         confidence: None,
                                     };
@@ -817,6 +878,7 @@ impl AsrService {
                     };
                     let active_sessions = self.active_sessions.clone();
                     let processing_pool = self._processing_pool.clone();
+                    let punctuation = self.punctuation.clone();
 
                     processing_pool.spawn(move || {
                         if let Err(e) = Self::process_audio_with_persistent_stream_safe(
@@ -824,7 +886,8 @@ impl AsrService {
                             session_id,
                             result_sender,
                             assigned_recognizer,
-                            active_sessions
+                            active_sessions,
+                            punctuation
                         ) {
                             error!("Error in Rayon processing for session {}: {}", session_id, e);
                         }
@@ -1021,6 +1084,7 @@ impl AsrService {
         result_sender: mpsc::UnboundedSender<AsrResult>,
         assigned_recognizer: Arc<Mutex<Option<OnlineRecognizer>>>,
         active_sessions: Arc<RwLock<HashMap<Uuid, AsrSession>>>,
+        punctuation: Option<Arc<Mutex<OnlinePunctuation>>>,
     ) -> Result<()> {
         debug!("process_audio_with_persistent_stream_safe called with {} samples for session {}",
                samples.len(), session_id);
@@ -1108,9 +1172,22 @@ impl AsrService {
 
         // Only send result if we have actual text
         if !text.trim().is_empty() && !text.contains("Error:") {
+            // Apply punctuation if available
+            let punctuated_text = if let Some(ref punct) = punctuation {
+                if let Ok(mut punct_guard) = punct.lock() {
+                    let result = punct_guard.add_punctuation(&text);
+                    debug!("Punctuated streaming text: '{}' -> '{}'", text, result);
+                    result
+                } else {
+                    text
+                }
+            } else {
+                text
+            };
+
             let result = AsrResult {
                 session_id,
-                text,
+                text: punctuated_text,
                 is_final: false,
                 confidence: None,
             };
@@ -1566,8 +1643,11 @@ impl AsrService {
         let sample_rate = model.sample_rate.unwrap_or(self.config.sample_rate);
         let text = offline_recognizer.process_audio_chunk(&samples, sample_rate)?;
 
+        // Apply punctuation if enabled
+        let punctuated_text = self.add_punctuation(&text);
+
         debug!("Offline transcription completed using model '{}'", model_name);
-        Ok(text)
+        Ok(punctuated_text)
     }
 
     pub fn get_processing_pool(&self) -> Arc<rayon::ThreadPool> {

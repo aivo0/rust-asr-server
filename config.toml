@@ -28,6 +28,12 @@ right_context_seconds = 1.2
 merge_algorithm = "WordBoundary"
 max_delay_seconds = 10.0
 
+[asr.punctuation]
+enabled = true
+model_path = "./models/sherpa-onnx-online-punct-en-2024-08-06/model.onnx"
+bpe_vocab_path = "./models/sherpa-onnx-online-punct-en-2024-08-06/bpe.vocab"
+num_threads = 2
+
 [asr.models.et]
 model_path = "./models/streaming-zipformer-large.et-en/encoder.onnx"
 tokens_path = "./models/streaming-zipformer-large.et-en/tokens.txt"
@@ -54,7 +60,7 @@ sample_rate = 16000
 [asr.models.fastconformer_en_1040ms]
 model_path = "./models/fastconformer-en-1040ms-transducer/encoder.onnx"
 tokens_path = "./models/fastconformer-en-1040ms-transducer/tokens.txt"
-name = "FastConformer English Streaming 1040ms (with punctuation)"
+name = "FastConformer English Streaming 1040ms"
 language_code = "en"
 model_type = "Transducer"
 sample_rate = 16000
