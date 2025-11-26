@@ -256,6 +256,9 @@ pub struct AsrSession {
     pub cumulative_text: String,  // Accumulated text across all chunks
     pub is_processing: bool,  // Lock to prevent concurrent chunk processing
     pub last_chunk_time: std::time::Instant,  // Time when last chunk was processed
+    // Stable history state (for models that shouldn't revise words)
+    pub stable_history_enabled: bool,
+    pub last_stable_text: String,
 }
 
 #[derive(Debug, Clone)]
@@ -293,6 +296,12 @@ impl AsrService {
         // Determine sample rate (use model-specific rate or config default)
         let sample_rate = model.sample_rate.unwrap_or(config.sample_rate) as i32;
 
+        // Enable endpoint detection if stable_history is configured
+        let enable_endpoint = if model.stable_history.unwrap_or(false) { 1 } else { 0 };
+        if enable_endpoint == 1 {
+            info!("Enabling endpoint detection for model '{}' (stable_history mode)", model.name);
+        }
+
         match model.model_type {
             ModelType::Transducer => {
                 let encoder = cstring_from_str(&model.model_path.to_string_lossy());
@@ -326,7 +335,7 @@ impl AsrService {
                         },
                         decoding_method: decoding_method.as_ptr(),
                         max_active_paths: 4,
-                        enable_endpoint: 0,
+                        enable_endpoint,
                         rule1_min_trailing_silence: 1.2,
                         rule2_min_trailing_silence: 0.8,
                         rule3_min_utterance_length: 0.0,
@@ -378,7 +387,7 @@ impl AsrService {
                         },
                         decoding_method: decoding_method.as_ptr(),
                         max_active_paths: 4,
-                        enable_endpoint: 0,
+                        enable_endpoint,
                         rule1_min_trailing_silence: 1.2,
                         rule2_min_trailing_silence: 0.8,
                         rule3_min_utterance_length: 0.0,
@@ -430,7 +439,7 @@ impl AsrService {
                         },
                         decoding_method: decoding_method.as_ptr(),
                         max_active_paths: 4,
-                        enable_endpoint: 0,
+                        enable_endpoint,
                         rule1_min_trailing_silence: 1.2,
                         rule2_min_trailing_silence: 0.8,
                         rule3_min_utterance_length: 0.0,
@@ -760,6 +769,12 @@ impl AsrService {
             }
         };
 
+        // Check if stable history is enabled for this model
+        let stable_history_enabled = model.stable_history.unwrap_or(false);
+        if stable_history_enabled {
+            info!("Session {} using stable history mode (no word revisions)", session_id);
+        }
+
         let session = AsrSession {
             last_activity: std::time::Instant::now(),
             result_sender,
@@ -773,6 +788,8 @@ impl AsrService {
             cumulative_text: String::new(),
             is_processing: false,  // Initially not processing
             last_chunk_time: std::time::Instant::now(),  // Initialize to now
+            stable_history_enabled,
+            last_stable_text: String::new(),
         };
 
         // Create VAD session
@@ -1091,16 +1108,36 @@ impl AsrService {
 
         let recognizer_guard = assigned_recognizer.lock().unwrap();
 
-        let text = match recognizer_guard.as_ref() {
+        // Struct to hold processing results before we release the read lock
+        struct ProcessingResult {
+            text: String,
+            is_endpoint: bool,
+            stable_history_enabled: bool,
+            last_stable_text: String,
+            stream_ptr: *mut sherpa_rs_sys::SherpaOnnxOnlineStream,
+            recognizer_ptr: *const sherpa_rs_sys::SherpaOnnxOnlineRecognizer,
+        }
+
+        let processing_result = match recognizer_guard.as_ref() {
             Some(rec) => {
                 // Access the stream from the session
                 let sessions = active_sessions.blocking_read();
                 match sessions.get(&session_id) {
                     Some(session) => {
+                        let stable_history_enabled = session.stable_history_enabled;
+                        let last_stable_text = session.last_stable_text.clone();
+
                         match &session.mode {
                             Some(SessionMode::ParakeetStreaming { .. }) => {
                                 // Parakeet streaming is handled in process_audio, not here
-                                String::new()
+                                ProcessingResult {
+                                    text: String::new(),
+                                    is_endpoint: false,
+                                    stable_history_enabled: false,
+                                    last_stable_text: String::new(),
+                                    stream_ptr: std::ptr::null_mut(),
+                                    recognizer_ptr: std::ptr::null(),
+                                }
                             }
                             Some(SessionMode::OnlineStreaming { stream }) => {
                                 unsafe {
@@ -1121,6 +1158,12 @@ impl AsrService {
                                         if is_ready {
                                             debug!("Decoding persistent stream");
                                             sherpa_rs_sys::SherpaOnnxDecodeOnlineStream(rec.recognizer, stream_ptr);
+                                        }
+
+                                        // Check endpoint detection (for stable history mode)
+                                        let is_endpoint = sherpa_rs_sys::SherpaOnnxOnlineStreamIsEndpoint(rec.recognizer, stream_ptr) != 0;
+                                        if is_endpoint {
+                                            debug!("Endpoint detected for session {}", session_id);
                                         }
 
                                         debug!("Getting result from persistent stream");
@@ -1145,32 +1188,143 @@ impl AsrService {
                                         if !result.is_null() {
                                             sherpa_rs_sys::SherpaOnnxDestroyOnlineRecognizerResult(result);
                                         }
-                                        text
+
+                                        ProcessingResult {
+                                            text,
+                                            is_endpoint,
+                                            stable_history_enabled,
+                                            last_stable_text,
+                                            stream_ptr,
+                                            recognizer_ptr: rec.recognizer,
+                                        }
                                     } else {
-                                        "Error: Stream pointer is null".to_string()
+                                        ProcessingResult {
+                                            text: "Error: Stream pointer is null".to_string(),
+                                            is_endpoint: false,
+                                            stable_history_enabled: false,
+                                            last_stable_text: String::new(),
+                                            stream_ptr: std::ptr::null_mut(),
+                                            recognizer_ptr: std::ptr::null(),
+                                        }
                                     }
                                 }
                             }
                             Some(SessionMode::OfflineBuffered { .. }) => {
-                                "Error: Session is in offline buffered mode, not streaming".to_string()
+                                ProcessingResult {
+                                    text: "Error: Session is in offline buffered mode, not streaming".to_string(),
+                                    is_endpoint: false,
+                                    stable_history_enabled: false,
+                                    last_stable_text: String::new(),
+                                    stream_ptr: std::ptr::null_mut(),
+                                    recognizer_ptr: std::ptr::null(),
+                                }
                             }
                             None => {
-                                "Error: No mode configured for session".to_string()
+                                ProcessingResult {
+                                    text: "Error: No mode configured for session".to_string(),
+                                    is_endpoint: false,
+                                    stable_history_enabled: false,
+                                    last_stable_text: String::new(),
+                                    stream_ptr: std::ptr::null_mut(),
+                                    recognizer_ptr: std::ptr::null(),
+                                }
                             }
                         }
                     }
                     None => {
-                        "Error: Session not found".to_string()
+                        ProcessingResult {
+                            text: "Error: Session not found".to_string(),
+                            is_endpoint: false,
+                            stable_history_enabled: false,
+                            last_stable_text: String::new(),
+                            stream_ptr: std::ptr::null_mut(),
+                            recognizer_ptr: std::ptr::null(),
+                        }
                     }
                 }
             }
             None => {
                 info!("No ASR recognizer available - transcription disabled");
-                format!("Received {} audio samples (ASR disabled)", samples.len())
+                ProcessingResult {
+                    text: format!("Received {} audio samples (ASR disabled)", samples.len()),
+                    is_endpoint: false,
+                    stable_history_enabled: false,
+                    last_stable_text: String::new(),
+                    stream_ptr: std::ptr::null_mut(),
+                    recognizer_ptr: std::ptr::null(),
+                }
             }
         };
 
-        // Only send result if we have actual text
+        let text = processing_result.text;
+
+        // Handle stable history mode
+        if processing_result.stable_history_enabled {
+            // In stable history mode, only emit when endpoint is detected
+            if !processing_result.is_endpoint {
+                debug!("Stable history mode: waiting for endpoint, current text: '{}'", text.trim());
+                return Ok(());
+            }
+
+            // Endpoint detected - emit stable text
+            debug!("Stable history mode: endpoint detected, emitting stable text");
+
+            // Calculate delta: new text that wasn't in last_stable_text
+            let delta_text = Self::calculate_stable_delta(&processing_result.last_stable_text, &text);
+
+            if !delta_text.trim().is_empty() {
+                // Apply punctuation if available
+                let punctuated_text = if let Some(ref punct) = punctuation {
+                    if let Ok(mut punct_guard) = punct.lock() {
+                        let result = punct_guard.add_punctuation(&delta_text);
+                        debug!("Punctuated stable text: '{}' -> '{}'", delta_text, result);
+                        result
+                    } else {
+                        delta_text.clone()
+                    }
+                } else {
+                    delta_text.clone()
+                };
+
+                // Update last_stable_text in session
+                if let Ok(mut sessions) = active_sessions.try_write() {
+                    if let Some(session) = sessions.get_mut(&session_id) {
+                        // Accumulate stable text
+                        if !session.last_stable_text.is_empty() {
+                            session.last_stable_text.push(' ');
+                        }
+                        session.last_stable_text.push_str(punctuated_text.trim());
+                        debug!("Updated last_stable_text to: '{}'", session.last_stable_text);
+                    }
+                }
+
+                let result = AsrResult {
+                    session_id,
+                    text: punctuated_text,
+                    is_final: false,  // Use is_final for actual session end
+                    confidence: None,
+                };
+
+                if let Err(e) = result_sender.send(result) {
+                    warn!("Failed to send ASR result for session {}: {}", session_id, e);
+                }
+            }
+
+            // Reset stream for next utterance
+            if !processing_result.stream_ptr.is_null() && !processing_result.recognizer_ptr.is_null() {
+                unsafe {
+                    debug!("Resetting stream after endpoint for session {}", session_id);
+                    sherpa_rs_sys::SherpaOnnxOnlineStreamReset(
+                        processing_result.recognizer_ptr,
+                        processing_result.stream_ptr,
+                    );
+                }
+            }
+
+            return Ok(());
+        }
+
+        // Regular mode (non-stable history) - emit immediately
         if !text.trim().is_empty() && !text.contains("Error:") {
             // Apply punctuation if available
             let punctuated_text = if let Some(ref punct) = punctuation {
@@ -1198,6 +1352,18 @@ impl AsrService {
         }
 
         Ok(())
+    }
+
+    /// Calculate the delta between last stable text and current text
+    /// Returns only the new portion that should be emitted
+    fn calculate_stable_delta(last_stable: &str, current: &str) -> String {
+        if last_stable.is_empty() {
+            return current.to_string();
+        }
+
+        // Simple approach: current text is the new utterance after stream reset
+        // Since we reset the stream after each endpoint, current text IS the delta
+        current.to_string()
     }
 
     pub async fn finalize_session(&self, session_id: Uuid) -> Result<()> {

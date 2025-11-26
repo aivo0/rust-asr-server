@@ -64,6 +64,7 @@ name = "FastConformer English Streaming 1040ms"
 language_code = "en"
 model_type = "Transducer"
 sample_rate = 16000
+stable_history = true  # Only emit finalized text (no word revisions)
 
 [asr.models.parakeet_tdt_v3]
 model_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/encoder.int8.onnx"
