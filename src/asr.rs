@@ -261,6 +261,7 @@ pub struct AsrSession {
     pub last_stable_text: String,
     // Delta tracking for CTC models (emit only new words)
     pub last_emitted_word_count: usize,
+    pub last_punctuated_text: String,  // Store full punctuated text for buffer flush at finalization
 }
 
 #[derive(Debug, Clone)]
@@ -793,6 +794,7 @@ impl AsrService {
             stable_history_enabled,
             last_stable_text: String::new(),
             last_emitted_word_count: 0,
+            last_punctuated_text: String::new(),
         };
 
         // Create VAD session
@@ -1351,7 +1353,7 @@ impl AsrService {
             // CTC output is stable, so we can track what we've already sent
             let is_ctc_model = matches!(processing_result.model_type, ModelType::NemoCtc | ModelType::Ctc);
 
-            let (text_to_emit, new_word_count) = if is_ctc_model {
+            let (text_to_emit, new_word_count, punctuated_full_for_storage) = if is_ctc_model {
                 // For CTC: run punctuation on FULL text first, then extract new words
                 // This gives punctuation model full context for better results
                 let punctuated_full = if let Some(ref punct) = punctuation {
@@ -1388,12 +1390,12 @@ impl AsrService {
                     let delta = new_words.join(" ");
                     debug!("CTC word delta: emitting {} stable words (total {}, buffer {}): '{}'",
                            new_words.len(), total_words, WORD_BUFFER_SIZE, delta);
-                    (delta, safe_to_emit)
+                    (delta, safe_to_emit, punctuated_full)
                 } else {
                     // No stable words to emit yet (still in buffer zone)
                     debug!("CTC word delta: no stable words yet (safe={}, last={}, total={})",
                            safe_to_emit, last_count, total_words);
-                    (String::new(), last_count)
+                    (String::new(), last_count, punctuated_full)
                 }
             } else {
                 // Transducer: emit full text (may revise history)
@@ -1409,14 +1411,20 @@ impl AsrService {
                 } else {
                     text
                 };
-                (punctuated, 0)
+                (punctuated, 0, String::new())  // Transducer doesn't use punctuated_full storage
             };
 
-            // Update session's word count for CTC models
-            if is_ctc_model && new_word_count > processing_result.last_emitted_word_count {
+            // Update session's word count and punctuated text for CTC models
+            if is_ctc_model {
                 if let Ok(mut sessions) = active_sessions.try_write() {
                     if let Some(session) = sessions.get_mut(&session_id) {
-                        session.last_emitted_word_count = new_word_count;
+                        if new_word_count > session.last_emitted_word_count {
+                            session.last_emitted_word_count = new_word_count;
+                        }
+                        // Always update the punctuated text so we have latest for finalization
+                        if !punctuated_full_for_storage.is_empty() {
+                            session.last_punctuated_text = punctuated_full_for_storage.clone();
+                        }
                     }
                 }
             }
@@ -1496,6 +1504,34 @@ impl AsrService {
 
                     // Re-acquire lock for final cleanup
                     sessions = self.active_sessions.write().await;
+                }
+            }
+
+            // For CTC models with word buffer, flush any remaining buffered words
+            if let Some(session) = sessions.get(&session_id) {
+                let is_ctc_model = matches!(session.model_type, ModelType::NemoCtc | ModelType::Ctc);
+                if is_ctc_model && !session.last_punctuated_text.is_empty() {
+                    let words: Vec<&str> = session.last_punctuated_text.split_whitespace().collect();
+                    let total_words = words.len();
+                    let emitted_count = session.last_emitted_word_count;
+
+                    // Emit any remaining words that were held in the buffer
+                    if total_words > emitted_count {
+                        let remaining_words = &words[emitted_count..];
+                        let remaining_text = remaining_words.join(" ");
+                        debug!("CTC flush: emitting {} remaining buffered words: '{}'",
+                               remaining_words.len(), remaining_text);
+
+                        if !remaining_text.trim().is_empty() {
+                            let flush_result = AsrResult {
+                                session_id,
+                                text: remaining_text,
+                                is_final: false,  // Not final yet, [Session Ended] comes next
+                                confidence: None,
+                            };
+                            let _ = result_sender.send(flush_result);
+                        }
+                    }
                 }
             }
 
