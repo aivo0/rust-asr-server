@@ -262,6 +262,8 @@ pub struct AsrSession {
     // Delta tracking for CTC models (emit only new words)
     pub last_emitted_word_count: usize,
     pub last_punctuated_text: String,  // Store full punctuated text for buffer flush at finalization
+    // Per-model punctuation flag
+    pub punctuation_enabled: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -778,6 +780,12 @@ impl AsrService {
             info!("Session {} using stable history mode (no word revisions)", session_id);
         }
 
+        // Check if punctuation is enabled for this model (default false)
+        let punctuation_enabled = model.punctuation.unwrap_or(false);
+        if punctuation_enabled {
+            info!("Session {} has punctuation post-processing enabled", session_id);
+        }
+
         let session = AsrSession {
             last_activity: std::time::Instant::now(),
             result_sender,
@@ -795,6 +803,7 @@ impl AsrService {
             last_stable_text: String::new(),
             last_emitted_word_count: 0,
             last_punctuated_text: String::new(),
+            punctuation_enabled,
         };
 
         // Create VAD session
@@ -833,6 +842,7 @@ impl AsrService {
                 let recognizer = recognizer.clone();
                 let result_sender = session.result_sender.clone();
                 let punctuation = self.punctuation.clone();
+                let punctuation_enabled = session.punctuation_enabled;
 
                 // Process all complete chunks
                 while session.accumulated_samples.len() >= chunk_size {
@@ -846,10 +856,14 @@ impl AsrService {
                         match recognizer_clone.transcribe_chunk(&chunk, false) {
                             Ok(text) => {
                                 if !text.trim().is_empty() {
-                                    // Apply punctuation if available
-                                    let punctuated_text = if let Some(ref punct) = punct_clone {
-                                        if let Ok(mut punct_guard) = punct.lock() {
-                                            punct_guard.add_punctuation(&text)
+                                    // Apply punctuation if enabled for this model
+                                    let punctuated_text = if punctuation_enabled {
+                                        if let Some(ref punct) = punct_clone {
+                                            if let Ok(mut punct_guard) = punct.lock() {
+                                                punct_guard.add_punctuation(&text)
+                                            } else {
+                                                text
+                                            }
                                         } else {
                                             text
                                         }
@@ -1123,6 +1137,7 @@ impl AsrService {
             recognizer_ptr: *const sherpa_rs_sys::SherpaOnnxOnlineRecognizer,
             model_type: ModelType,
             last_emitted_word_count: usize,
+            punctuation_enabled: bool,
         }
 
         let processing_result = match recognizer_guard.as_ref() {
@@ -1135,6 +1150,7 @@ impl AsrService {
                         let last_stable_text = session.last_stable_text.clone();
                         let model_type = session.model_type.clone();
                         let last_emitted_word_count = session.last_emitted_word_count;
+                        let punctuation_enabled = session.punctuation_enabled;
 
                         match &session.mode {
                             Some(SessionMode::ParakeetStreaming { .. }) => {
@@ -1148,6 +1164,7 @@ impl AsrService {
                                     recognizer_ptr: std::ptr::null(),
                                     model_type: model_type.clone(),
                                     last_emitted_word_count: 0,
+                                    punctuation_enabled: false,
                                 }
                             }
                             Some(SessionMode::OnlineStreaming { stream }) => {
@@ -1209,6 +1226,7 @@ impl AsrService {
                                             recognizer_ptr: rec.recognizer,
                                             model_type,
                                             last_emitted_word_count,
+                                            punctuation_enabled,
                                         }
                                     } else {
                                         ProcessingResult {
@@ -1220,6 +1238,7 @@ impl AsrService {
                                             recognizer_ptr: std::ptr::null(),
                                             model_type: model_type.clone(),
                                             last_emitted_word_count: 0,
+                                            punctuation_enabled: false,
                                         }
                                     }
                                 }
@@ -1234,6 +1253,7 @@ impl AsrService {
                                     recognizer_ptr: std::ptr::null(),
                                     model_type: model_type.clone(),
                                     last_emitted_word_count: 0,
+                                    punctuation_enabled: false,
                                 }
                             }
                             None => {
@@ -1246,6 +1266,7 @@ impl AsrService {
                                     recognizer_ptr: std::ptr::null(),
                                     model_type: model_type.clone(),
                                     last_emitted_word_count: 0,
+                                    punctuation_enabled: false,
                                 }
                             }
                         }
@@ -1260,6 +1281,7 @@ impl AsrService {
                             recognizer_ptr: std::ptr::null(),
                             model_type: ModelType::Transducer,
                             last_emitted_word_count: 0,
+                            punctuation_enabled: false,
                         }
                     }
                 }
@@ -1275,6 +1297,7 @@ impl AsrService {
                     recognizer_ptr: std::ptr::null(),
                     model_type: ModelType::Transducer,
                     last_emitted_word_count: 0,
+                    punctuation_enabled: false,
                 }
             }
         };
@@ -1296,12 +1319,16 @@ impl AsrService {
             let delta_text = Self::calculate_stable_delta(&processing_result.last_stable_text, &text);
 
             if !delta_text.trim().is_empty() {
-                // Apply punctuation if available
-                let punctuated_text = if let Some(ref punct) = punctuation {
-                    if let Ok(mut punct_guard) = punct.lock() {
-                        let result = punct_guard.add_punctuation(&delta_text);
-                        debug!("Punctuated stable text: '{}' -> '{}'", delta_text, result);
-                        result
+                // Apply punctuation if enabled for this model
+                let punctuated_text = if processing_result.punctuation_enabled {
+                    if let Some(ref punct) = punctuation {
+                        if let Ok(mut punct_guard) = punct.lock() {
+                            let result = punct_guard.add_punctuation(&delta_text);
+                            debug!("Punctuated stable text: '{}' -> '{}'", delta_text, result);
+                            result
+                        } else {
+                            delta_text.clone()
+                        }
                     } else {
                         delta_text.clone()
                     }
@@ -1356,11 +1383,15 @@ impl AsrService {
             let (text_to_emit, new_word_count, punctuated_full_for_storage) = if is_ctc_model {
                 // For CTC: run punctuation on FULL text first, then extract new words
                 // This gives punctuation model full context for better results
-                let punctuated_full = if let Some(ref punct) = punctuation {
-                    if let Ok(punct_guard) = punct.lock() {
-                        let result = punct_guard.add_punctuation(&text);
-                        debug!("CTC punctuation on full text: '{}' -> '{}'", text, result);
-                        result
+                let punctuated_full = if processing_result.punctuation_enabled {
+                    if let Some(ref punct) = punctuation {
+                        if let Ok(punct_guard) = punct.lock() {
+                            let result = punct_guard.add_punctuation(&text);
+                            debug!("CTC punctuation on full text: '{}' -> '{}'", text, result);
+                            result
+                        } else {
+                            text.clone()
+                        }
                     } else {
                         text.clone()
                     }
@@ -1399,12 +1430,16 @@ impl AsrService {
                 }
             } else {
                 // Transducer: emit full text (may revise history)
-                // Apply punctuation to full text
-                let punctuated = if let Some(ref punct) = punctuation {
-                    if let Ok(punct_guard) = punct.lock() {
-                        let result = punct_guard.add_punctuation(&text);
-                        debug!("Punctuated streaming text: '{}' -> '{}'", text, result);
-                        result
+                // Apply punctuation to full text if enabled for this model
+                let punctuated = if processing_result.punctuation_enabled {
+                    if let Some(ref punct) = punctuation {
+                        if let Ok(punct_guard) = punct.lock() {
+                            let result = punct_guard.add_punctuation(&text);
+                            debug!("Punctuated streaming text: '{}' -> '{}'", text, result);
+                            result
+                        } else {
+                            text
+                        }
                     } else {
                         text
                     }

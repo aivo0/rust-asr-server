@@ -36,6 +36,7 @@ pub struct LanguageModel {
     pub sample_rate: Option<u32>, // Some models may have different sample rates
     pub pseudo_streaming: Option<PseudoStreamingConfig>, // Per-model pseudo-streaming override
     pub stable_history: Option<bool>, // If true, only emit finalized text (no word revisions)
+    pub punctuation: Option<bool>, // If true, apply punctuation post-processing (English only)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -187,6 +188,7 @@ impl Default for Config {
                         sample_rate: None,
                         pseudo_streaming: None,
                         stable_history: None,
+                        punctuation: None,
                     });
                     // NeMo CTC streaming model for English (80ms latency)
                     models.insert("en".to_string(), LanguageModel {
@@ -202,6 +204,7 @@ impl Default for Config {
                         sample_rate: Some(16000),
                         pseudo_streaming: None,
                         stable_history: None,
+                        punctuation: None,
                     });
 
                     // English Zipformer as alternative/fallback
@@ -218,6 +221,7 @@ impl Default for Config {
                         sample_rate: None,
                         pseudo_streaming: None,
                         stable_history: None,
+                        punctuation: None,
                     });
                     // Russian T-One model temporarily disabled due to incompatibility with current sherpa-rs bindings
                     // The T-One CTC model requires t_one_ctc configuration which is not available in sherpa-rs
@@ -245,6 +249,7 @@ impl Default for Config {
                         sample_rate: Some(16000),
                         pseudo_streaming: None,
                         stable_history: None,
+                        punctuation: None,
                     });
 
                     // Whisper Turbo model for comparison
@@ -261,6 +266,7 @@ impl Default for Config {
                         sample_rate: Some(16000),
                         pseudo_streaming: None,
                         stable_history: None,
+                        punctuation: None,
                     });
 
                     // NVIDIA Parakeet TDT 0.6B v3 - 25 European languages
@@ -277,6 +283,7 @@ impl Default for Config {
                         sample_rate: Some(16000),
                         pseudo_streaming: None,
                         stable_history: None,
+                        punctuation: None,
                     });
                     models
                 },
