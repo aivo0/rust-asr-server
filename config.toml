@@ -14,9 +14,9 @@ language_code = "et"
 sample_rate = 22050
 
 [asr]
-default_language = "en"
+default_language = "fastconformer_ctc_en_1040ms"
 provider = "cpu"
-num_threads = 4
+num_threads = 6
 sample_rate = 16000
 
 [asr.pseudo_streaming]
@@ -41,12 +41,13 @@ name = "Estonian/English Zipformer"
 language_code = "et"
 model_type = "Transducer"
 
-[asr.models.en]
-model_path = "./models/parakeet-realtime-eou-120m-v1-onnx"
-name = "Parakeet Realtime EOU 120M v1 (English)"
-language_code = "en"
-model_type = "ParakeetEOU"
-sample_rate = 16000
+# [asr.models.en]
+# model_path = "./models/parakeet-realtime-eou-120m-v1-onnx"
+# name = "Parakeet Realtime EOU 120M v1 (English)"
+# language_code = "en"
+# model_type = "ParakeetEOU"
+# sample_rate = 16000
+# Note: Disabled to free up memory - using FastConformer CTC instead
 
 # [asr.models.ru]
 # model_path = "./models/sherpa-onnx-streaming-t-one-russian-2025-09-08/model.onnx"
@@ -94,7 +95,7 @@ min_speech_duration_ms = 500
 
 [processing]
 max_concurrent_sessions = 100
-processing_threads = 4
+processing_threads = 6
 session_timeout_seconds = 300
 
 [vad]
