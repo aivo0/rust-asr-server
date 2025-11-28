@@ -262,6 +262,8 @@ pub struct AsrSession {
     // Delta tracking for CTC models (emit only new words)
     pub last_emitted_word_count: usize,
     pub last_punctuated_text: String,  // Store full punctuated text for buffer flush at finalization
+    pub last_ctc_result_time: Option<std::time::Instant>,  // Track when last CTC result was emitted for timeout flush
+    pub cumulative_emitted_text: String,  // Track all text emitted to client for punctuation context
     // Per-model punctuation flag
     pub punctuation_enabled: bool,
 }
@@ -803,6 +805,8 @@ impl AsrService {
             last_stable_text: String::new(),
             last_emitted_word_count: 0,
             last_punctuated_text: String::new(),
+            last_ctc_result_time: None,
+            cumulative_emitted_text: String::new(),
             punctuation_enabled,
         };
 
@@ -1138,6 +1142,7 @@ impl AsrService {
             model_type: ModelType,
             last_emitted_word_count: usize,
             punctuation_enabled: bool,
+            cumulative_emitted_text: String,  // Previous text emitted for punctuation context
         }
 
         let processing_result = match recognizer_guard.as_ref() {
@@ -1151,6 +1156,7 @@ impl AsrService {
                         let model_type = session.model_type.clone();
                         let last_emitted_word_count = session.last_emitted_word_count;
                         let punctuation_enabled = session.punctuation_enabled;
+                        let cumulative_emitted_text = session.cumulative_emitted_text.clone();
 
                         match &session.mode {
                             Some(SessionMode::ParakeetStreaming { .. }) => {
@@ -1165,6 +1171,7 @@ impl AsrService {
                                     model_type: model_type.clone(),
                                     last_emitted_word_count: 0,
                                     punctuation_enabled: false,
+                                    cumulative_emitted_text: String::new(),
                                 }
                             }
                             Some(SessionMode::OnlineStreaming { stream }) => {
@@ -1227,6 +1234,7 @@ impl AsrService {
                                             model_type,
                                             last_emitted_word_count,
                                             punctuation_enabled,
+                                            cumulative_emitted_text,
                                         }
                                     } else {
                                         ProcessingResult {
@@ -1239,6 +1247,7 @@ impl AsrService {
                                             model_type: model_type.clone(),
                                             last_emitted_word_count: 0,
                                             punctuation_enabled: false,
+                                            cumulative_emitted_text: String::new(),
                                         }
                                     }
                                 }
@@ -1254,6 +1263,7 @@ impl AsrService {
                                     model_type: model_type.clone(),
                                     last_emitted_word_count: 0,
                                     punctuation_enabled: false,
+                                    cumulative_emitted_text: String::new(),
                                 }
                             }
                             None => {
@@ -1267,6 +1277,7 @@ impl AsrService {
                                     model_type: model_type.clone(),
                                     last_emitted_word_count: 0,
                                     punctuation_enabled: false,
+                                    cumulative_emitted_text: String::new(),
                                 }
                             }
                         }
@@ -1282,6 +1293,7 @@ impl AsrService {
                             model_type: ModelType::Transducer,
                             last_emitted_word_count: 0,
                             punctuation_enabled: false,
+                            cumulative_emitted_text: String::new(),
                         }
                     }
                 }
@@ -1298,6 +1310,7 @@ impl AsrService {
                     model_type: ModelType::Transducer,
                     last_emitted_word_count: 0,
                     punctuation_enabled: false,
+                    cumulative_emitted_text: String::new(),
                 }
             }
         };
@@ -1381,52 +1394,93 @@ impl AsrService {
             let is_ctc_model = matches!(processing_result.model_type, ModelType::NemoCtc | ModelType::Ctc);
 
             let (text_to_emit, new_word_count, punctuated_full_for_storage) = if is_ctc_model {
-                // For CTC: run punctuation on FULL text first, then extract new words
-                // This gives punctuation model full context for better results
+                // For CTC: raw_text is the FULL cumulative ASR output (not just new words)
+                // We punctuate it and extract delta vs what we've already emitted
+                const WORD_BUFFER_SIZE: usize = 3; // Hold back 3 words for punctuation to settle
+
+                let cumulative = &processing_result.cumulative_emitted_text;
+                let raw_text = &text;  // Full ASR output
+
+                // Punctuate the full raw text directly
                 let punctuated_full = if processing_result.punctuation_enabled {
                     if let Some(ref punct) = punctuation {
                         if let Ok(punct_guard) = punct.lock() {
-                            let result = punct_guard.add_punctuation(&text);
-                            debug!("CTC punctuation on full text: '{}' -> '{}'", text, result);
+                            let result = punct_guard.add_punctuation(raw_text);
+                            debug!("CTC punctuation: '{}' -> '{}'", raw_text, result);
                             result
                         } else {
-                            text.clone()
+                            raw_text.clone()
                         }
                     } else {
-                        text.clone()
+                        raw_text.clone()
                     }
                 } else {
-                    text.clone()
+                    raw_text.clone()
                 };
 
-                // Split into words and use a buffer to allow punctuation to stabilize
-                // Only emit words that are BUFFER_SIZE behind the current end
-                // This gives punctuation more context to make better decisions
-                const WORD_BUFFER_SIZE: usize = 3; // Hold back 3 words for punctuation to settle
+                // Extract delta: compare punctuated_full to cumulative_emitted_text
+                // cumulative contains what we've already sent (with punctuation)
+                // Allow: adding .?! to the last word of cumulative (junction punct)
+                let prev_words: Vec<&str> = cumulative.split_whitespace().collect();
+                let full_words: Vec<&str> = punctuated_full.split_whitespace().collect();
 
-                let words: Vec<&str> = punctuated_full.split_whitespace().collect();
-                let total_words = words.len();
-                let last_count = processing_result.last_emitted_word_count;
+                // Check if previous last word got terminal punct added (junction punct)
+                let mut junction_punct = String::new();
+                if !prev_words.is_empty() && prev_words.len() <= full_words.len() {
+                    let prev_last = prev_words.last().unwrap();
+                    if let Some(full_word) = full_words.get(prev_words.len() - 1) {
+                        // Check if it's prev_last + terminal punct
+                        if full_word.starts_with(prev_last) {
+                            let suffix = &full_word[prev_last.len()..];
+                            if suffix == "." || suffix == "?" || suffix == "!" {
+                                junction_punct = suffix.to_string();
+                                debug!("Junction punct detected: '{}'", junction_punct);
+                            }
+                        }
+                    }
+                }
 
-                // Calculate how many words we can safely emit (total - buffer)
-                let safe_to_emit = if total_words > WORD_BUFFER_SIZE {
-                    total_words - WORD_BUFFER_SIZE
+                // New words are everything after previous word count
+                let new_words_from_full = if full_words.len() > prev_words.len() {
+                    &full_words[prev_words.len()..]
                 } else {
-                    0 // Not enough words yet, hold everything in buffer
+                    &full_words[0..0] // Empty slice
                 };
 
-                if safe_to_emit > last_count {
-                    // Extract only the newly-stable words
-                    let new_words = &words[last_count..safe_to_emit];
-                    let delta = new_words.join(" ");
-                    debug!("CTC word delta: emitting {} stable words (total {}, buffer {}): '{}'",
-                           new_words.len(), total_words, WORD_BUFFER_SIZE, delta);
-                    (delta, safe_to_emit, punctuated_full)
+                // Apply buffer: only emit stable words (total new - buffer)
+                let total_new_words = new_words_from_full.len();
+                let safe_new_count = if total_new_words > WORD_BUFFER_SIZE {
+                    total_new_words - WORD_BUFFER_SIZE
                 } else {
-                    // No stable words to emit yet (still in buffer zone)
-                    debug!("CTC word delta: no stable words yet (safe={}, last={}, total={})",
-                           safe_to_emit, last_count, total_words);
-                    (String::new(), last_count, punctuated_full)
+                    0
+                };
+
+                // Build the delta: junction punct (if any) + stable new words
+                if safe_new_count > 0 || !junction_punct.is_empty() {
+                    let stable_new_words = if safe_new_count > 0 {
+                        new_words_from_full[..safe_new_count].join(" ")
+                    } else {
+                        String::new()
+                    };
+
+                    let delta = if !junction_punct.is_empty() && !stable_new_words.is_empty() {
+                        format!("{} {}", junction_punct, stable_new_words)
+                    } else if !junction_punct.is_empty() {
+                        junction_punct.clone()
+                    } else {
+                        stable_new_words.clone()
+                    };
+
+                    debug!("CTC delta: prev={}, full={}, junction='{}', stable='{}', delta='{}'",
+                           prev_words.len(), full_words.len(), junction_punct, stable_new_words, delta);
+
+                    // Return total words processed for tracking (prev + stable new)
+                    let new_total_count = prev_words.len() + safe_new_count;
+                    (delta, new_total_count, punctuated_full)
+                } else {
+                    debug!("CTC: no stable words yet (prev={}, full={}, new={}, buffer={})",
+                           prev_words.len(), full_words.len(), total_new_words, WORD_BUFFER_SIZE);
+                    (String::new(), prev_words.len(), punctuated_full)
                 }
             } else {
                 // Transducer: emit full text (may revise history)
@@ -1455,10 +1509,33 @@ impl AsrService {
                     if let Some(session) = sessions.get_mut(&session_id) {
                         if new_word_count > session.last_emitted_word_count {
                             session.last_emitted_word_count = new_word_count;
+                            // Reset timeout timer when new words are emitted
+                            session.last_ctc_result_time = Some(std::time::Instant::now());
                         }
                         // Always update the punctuated text so we have latest for finalization
                         if !punctuated_full_for_storage.is_empty() {
                             session.last_punctuated_text = punctuated_full_for_storage.clone();
+                            // Set initial timeout timer when first words arrive in buffer
+                            if session.last_ctc_result_time.is_none() {
+                                session.last_ctc_result_time = Some(std::time::Instant::now());
+                            }
+                        }
+                        // Update cumulative_emitted_text when we emit new text
+                        if !text_to_emit.trim().is_empty() {
+                            if !session.cumulative_emitted_text.is_empty() {
+                                // Check if text_to_emit starts with punct (junction punct)
+                                let first_char = text_to_emit.trim().chars().next().unwrap_or(' ');
+                                if first_char == '.' || first_char == '?' || first_char == '!' {
+                                    // Junction punct - append directly (no space before punct)
+                                    session.cumulative_emitted_text.push_str(text_to_emit.trim());
+                                } else {
+                                    session.cumulative_emitted_text.push(' ');
+                                    session.cumulative_emitted_text.push_str(text_to_emit.trim());
+                                }
+                            } else {
+                                session.cumulative_emitted_text.push_str(text_to_emit.trim());
+                            }
+                            debug!("Updated cumulative_emitted_text: '{}'", session.cumulative_emitted_text);
                         }
                     }
                 }
@@ -2048,6 +2125,69 @@ impl AsrService {
                                         overlap_duration,
                                         total_buffer_duration,
                                     ));
+                                }
+                            }
+                        }
+
+                        // CTC word buffer timeout flush (2 seconds)
+                        // Only for CTC models with punctuation enabled
+                        const CTC_BUFFER_TIMEOUT_SECS: f32 = 2.0;
+
+                        let is_ctc_model = matches!(session.model_type, ModelType::NemoCtc | ModelType::Ctc);
+                        if is_ctc_model && session.punctuation_enabled && !session.last_punctuated_text.is_empty() {
+                            if let Some(last_result_time) = session.last_ctc_result_time {
+                                let time_since_result = last_result_time.elapsed().as_secs_f32();
+
+                                if time_since_result >= CTC_BUFFER_TIMEOUT_SECS {
+                                    // Check if there are buffered words to flush
+                                    let words: Vec<&str> = session.last_punctuated_text.split_whitespace().collect();
+                                    let total_words = words.len();
+                                    let emitted_count = session.last_emitted_word_count;
+
+                                    if total_words > emitted_count {
+                                        // Flush remaining buffered words
+                                        let remaining_words = &words[emitted_count..];
+                                        let remaining_text = remaining_words.join(" ");
+
+                                        debug!("CTC timeout flush: emitting {} buffered words after {:.1}s inactivity: '{}'",
+                                               remaining_words.len(), time_since_result, remaining_text);
+
+                                        if !remaining_text.trim().is_empty() {
+                                            // Strip terminal punctuation - don't end mid-speech
+                                            // This allows the punctuation model to add it later when more context arrives
+                                            let final_text = {
+                                                let trimmed = remaining_text.trim();
+                                                let last_char = trimmed.chars().last().unwrap_or(' ');
+                                                if last_char == '.' || last_char == '?' || last_char == '!' {
+                                                    trimmed[..trimmed.len() - 1].trim().to_string()
+                                                } else {
+                                                    trimmed.to_string()
+                                                }
+                                            };
+
+                                            debug!("CTC timeout flush: emitting (stripped terminal): '{}'", final_text);
+
+                                            // Track cumulative emitted text for punctuation context
+                                            if !final_text.is_empty() {
+                                                if !session.cumulative_emitted_text.is_empty() {
+                                                    session.cumulative_emitted_text.push(' ');
+                                                }
+                                                session.cumulative_emitted_text.push_str(&final_text);
+                                            }
+
+                                            let flush_result = AsrResult {
+                                                session_id: *session_id,
+                                                text: final_text,
+                                                is_final: false,
+                                                confidence: None,
+                                            };
+                                            let _ = session.result_sender.send(flush_result);
+
+                                            // Update state: mark all words as emitted, reset timestamp
+                                            session.last_emitted_word_count = total_words;
+                                            session.last_ctc_result_time = None;
+                                        }
+                                    }
                                 }
                             }
                         }
