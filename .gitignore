@@ -48,6 +48,8 @@ test_audio*.wav
 models/sherpa-onnx-*/
 models/whisper-*/
 models/fastconformer-*/
+# But keep specific model directories we want in Git LFS
+!models/sherpa-onnx-nemo-streaming-fast-conformer-ctc-en-80ms/
 # But keep README/docs in model directories
 !models/**/README.md
 !models/**/CONVERSION.md

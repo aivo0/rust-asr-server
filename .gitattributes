@@ -23,3 +23,5 @@ models/sherpa-onnx-online-punct-en-2024-08-06/*.onnx filter=lfs diff=lfs merge=l
 models/sherpa-onnx-online-punct-en-2024-08-06/*.vocab filter=lfs diff=lfs merge=lfs -text
 models/fastconformer-en-1040ms-ctc/*.txt filter=lfs diff=lfs merge=lfs -text
 models/fastconformer-en-1040ms-ctc/*.onnx filter=lfs diff=lfs merge=lfs -text
+models/sherpa-onnx-nemo-streaming-fast-conformer-ctc-en-80ms/*.onnx filter=lfs diff=lfs merge=lfs -text
+models/sherpa-onnx-nemo-streaming-fast-conformer-ctc-en-80ms/*.txt filter=lfs diff=lfs merge=lfs -text
