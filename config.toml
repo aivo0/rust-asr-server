@@ -68,8 +68,8 @@ sample_rate = 16000
 punctuation = true  # Enable punctuation post-processing for this English model
 
 [asr.models.fastconformer_ctc_en_80ms]
-model_path = "./models/fastconformer-en-80ms-ctc/model.onnx"
-tokens_path = "./models/fastconformer-en-80ms-ctc/tokens.txt"
+model_path = "./models/sherpa-onnx-nemo-streaming-fast-conformer-ctc-en-80ms/model.onnx"
+tokens_path = "./models/sherpa-onnx-nemo-streaming-fast-conformer-ctc-en-80ms/tokens.txt"
 name = "FastConformer English Streaming 80ms (CTC)"
 language_code = "en"
 model_type = "NemoCtc"
