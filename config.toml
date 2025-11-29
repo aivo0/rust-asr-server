@@ -14,7 +14,7 @@ language_code = "et"
 sample_rate = 22050
 
 [asr]
-default_language = "fastconformer_ctc_en_1040ms"
+default_language = "fastconformer_transducer_en_1040ms"
 provider = "cpu"
 num_threads = 6
 sample_rate = 16000
@@ -58,23 +58,39 @@ model_type = "Transducer"
 # sample_rate = 8000
 # Note: Temporarily disabled due to 'encoder_dims' metadata issue causing server crash
 
-[asr.models.fastconformer_ctc_en_1040ms]
-model_path = "./models/fastconformer-en-1040ms-ctc/model.onnx"
-tokens_path = "./models/fastconformer-en-1040ms-ctc/tokens.txt"
-name = "FastConformer English Streaming 1040ms (CTC)"
+[asr.models.fastconformer_transducer_en_1040ms]
+model_path = "/home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/encoder.onnx"
+tokens_path = "/home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/tokens.txt"
+encoder_path = "/home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/encoder.onnx"
+decoder_path = "/home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/decoder.onnx"
+joiner_path = "/home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/joiner.onnx"
+name = "FastConformer English Streaming 1040ms (RNNT)"
 language_code = "en"
-model_type = "NemoCtc"
+model_type = "Transducer"
 sample_rate = 16000
 punctuation = true  # Enable punctuation post-processing for this English model
 
-[asr.models.fastconformer_ctc_en_80ms]
-model_path = "./models/sherpa-onnx-nemo-streaming-fast-conformer-ctc-en-80ms/model.onnx"
-tokens_path = "./models/sherpa-onnx-nemo-streaming-fast-conformer-ctc-en-80ms/tokens.txt"
-name = "FastConformer English Streaming 80ms (CTC)"
+# Disabled: CTC 1040ms (replaced by RNNT above)
+# [asr.models.fastconformer_ctc_en_1040ms]
+# model_path = "./models/fastconformer-en-1040ms-ctc/model.onnx"
+# tokens_path = "./models/fastconformer-en-1040ms-ctc/tokens.txt"
+# name = "FastConformer English Streaming 1040ms (CTC)"
+# language_code = "en"
+# model_type = "NemoCtc"
+# sample_rate = 16000
+# punctuation = true
+
+[asr.models.fastconformer_transducer_en_80ms]
+model_path = "./models/fastconformer-en-80ms-transducer/encoder.onnx"
+tokens_path = "./models/fastconformer-en-80ms-transducer/tokens.txt"
+encoder_path = "./models/fastconformer-en-80ms-transducer/encoder.onnx"
+decoder_path = "./models/fastconformer-en-80ms-transducer/decoder.onnx"
+joiner_path = "./models/fastconformer-en-80ms-transducer/joiner.onnx"
+name = "FastConformer English Streaming 80ms (RNNT)"
 language_code = "en"
-model_type = "NemoCtc"
+model_type = "Transducer"
 sample_rate = 16000
-punctuation = true  # Enable punctuation post-processing for this English model
+punctuation = false  # Model has native punctuation & capitalization (pc)
 
 [asr.models.parakeet_tdt_v3]
 model_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/encoder.int8.onnx"
