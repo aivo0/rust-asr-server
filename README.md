@@ -263,6 +263,121 @@ mv sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12 models/
 
 **Note:** The English-only model (`sherpa-onnx-online-punct-en-2024-08-06`) uses a different architecture (CNN-BiLSTM) that is not compatible with the current sherpa-rs bindings. Use the CT-Transformer model instead.
 
+### Transducer Models (RNN-T)
+
+Transducer models (also known as RNN-T or RNNT) are streaming ASR models that use an encoder-decoder-joiner architecture. They provide real-time transcription with good accuracy.
+
+#### Model Types
+
+The server supports two transducer model types:
+
+1. **`Transducer`** - Standard sherpa-onnx transducer models (zipformer, FastConformer)
+2. **`NemoTransducer`** - NVIDIA NeMo transducer models (Parakeet TDT) - requires CLI subprocess
+
+#### Configuration
+
+Transducer models require three ONNX files: encoder, decoder, and joiner. Configure them in `config.toml`:
+
+```toml
+[asr.models.my_transducer_model]
+model_path = "./models/my-model/encoder.onnx"      # Primary path (encoder)
+tokens_path = "./models/my-model/tokens.txt"
+encoder_path = "./models/my-model/encoder.onnx"    # Explicit encoder path
+decoder_path = "./models/my-model/decoder.onnx"    # RNN decoder
+joiner_path = "./models/my-model/joiner.onnx"      # Joiner network
+name = "My Transducer Model"
+language_code = "en"
+model_type = "Transducer"
+sample_rate = 16000
+punctuation = true  # Enable punctuation post-processing
+```
+
+#### Available Transducer Models
+
+**Estonian-English Zipformer** (`model_type = "Transducer"`):
+```toml
+[asr.models.et]
+model_path = "./models/streaming-zipformer-large.et-en/encoder.onnx"
+tokens_path = "./models/streaming-zipformer-large.et-en/tokens.txt"
+name = "Estonian/English Zipformer"
+language_code = "et"
+model_type = "Transducer"
+```
+
+**FastConformer 1040ms** (`model_type = "Transducer"`):
+- High accuracy, 1040ms latency
+- No built-in punctuation - enable `punctuation = true` for post-processing
+
+```toml
+[asr.models.fastconformer_transducer_en_1040ms]
+model_path = "./models/fastconformer-en-1040ms-transducer/encoder.onnx"
+tokens_path = "./models/fastconformer-en-1040ms-transducer/tokens.txt"
+encoder_path = "./models/fastconformer-en-1040ms-transducer/encoder.onnx"
+decoder_path = "./models/fastconformer-en-1040ms-transducer/decoder.onnx"
+joiner_path = "./models/fastconformer-en-1040ms-transducer/joiner.onnx"
+name = "FastConformer English Streaming 1040ms (RNNT)"
+language_code = "en"
+model_type = "Transducer"
+sample_rate = 16000
+punctuation = true
+```
+
+**FastConformer 80ms with Punctuation** (`model_type = "Transducer"`):
+- Low latency (80ms)
+- Has built-in punctuation & capitalization (`_pc` variant)
+
+```toml
+[asr.models.fastconformer_transducer_en_80ms]
+model_path = "./models/fastconformer-en-80ms-transducer/encoder.onnx"
+tokens_path = "./models/fastconformer-en-80ms-transducer/tokens.txt"
+encoder_path = "./models/fastconformer-en-80ms-transducer/encoder.onnx"
+decoder_path = "./models/fastconformer-en-80ms-transducer/decoder.onnx"
+joiner_path = "./models/fastconformer-en-80ms-transducer/joiner.onnx"
+name = "FastConformer English Streaming 80ms (RNNT)"
+language_code = "en"
+model_type = "Transducer"
+sample_rate = 16000
+punctuation = false  # Model has native punctuation
+```
+
+**Parakeet TDT v3** (`model_type = "NemoTransducer"`):
+- 25 European languages with auto-detection
+- Requires `sherpa-onnx-offline` CLI binary (see Prerequisites)
+- Uses offline/pseudo-streaming mode
+
+```toml
+[asr.models.parakeet_tdt_v3]
+model_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/encoder.int8.onnx"
+tokens_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/tokens.txt"
+encoder_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/encoder.int8.onnx"
+decoder_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/decoder.int8.onnx"
+joiner_path = "./models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/joiner.int8.onnx"
+name = "Parakeet TDT v3 (25 European languages)"
+language_code = "auto"
+model_type = "NemoTransducer"
+sample_rate = 16000
+```
+
+#### Converting NeMo Models to ONNX
+
+To convert NVIDIA NeMo models to sherpa-onnx format:
+
+```bash
+# Install dependencies
+pip install nemo_toolkit[asr] onnx
+
+# Use the export script (for FastConformer transducer)
+python models/export_fastconformer_transducer.py
+
+# Or use sherpa-onnx's official conversion scripts
+# See: https://github.com/k2-fsa/sherpa-onnx/blob/master/scripts/nemo/
+```
+
+The conversion produces three files:
+- `encoder.onnx` - Audio feature encoder
+- `decoder.onnx` - RNN decoder (prediction network)
+- `joiner.onnx` - Joint network combining encoder and decoder outputs
+
 ### FastConformer Models
 
 NVIDIA FastConformer streaming models with different latency configurations:

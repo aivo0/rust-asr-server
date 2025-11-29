@@ -59,11 +59,11 @@ model_type = "Transducer"
 # Note: Temporarily disabled due to 'encoder_dims' metadata issue causing server crash
 
 [asr.models.fastconformer_transducer_en_1040ms]
-model_path = "/home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/encoder.onnx"
-tokens_path = "/home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/tokens.txt"
-encoder_path = "/home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/encoder.onnx"
-decoder_path = "/home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/decoder.onnx"
-joiner_path = "/home/aivo/dev2/rust-asr-server/models/fastconformer-en-1040ms-transducer/joiner.onnx"
+model_path = "./models/fastconformer-en-1040ms-transducer/encoder.onnx"
+tokens_path = "./models/fastconformer-en-1040ms-transducer/tokens.txt"
+encoder_path = "./models/fastconformer-en-1040ms-transducer/encoder.onnx"
+decoder_path = "./models/fastconformer-en-1040ms-transducer/decoder.onnx"
+joiner_path = "./models/fastconformer-en-1040ms-transducer/joiner.onnx"
 name = "FastConformer English Streaming 1040ms (RNNT)"
 language_code = "en"
 model_type = "Transducer"
