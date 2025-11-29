@@ -35,7 +35,6 @@ pub struct LanguageModel {
     pub model_type: ModelType,
     pub sample_rate: Option<u32>, // Some models may have different sample rates
     pub pseudo_streaming: Option<PseudoStreamingConfig>, // Per-model pseudo-streaming override
-    pub stable_history: Option<bool>, // If true, only emit finalized text (no word revisions)
     pub punctuation: Option<bool>, // If true, apply punctuation post-processing (English only)
 }
 
@@ -187,7 +186,6 @@ impl Default for Config {
                         model_type: ModelType::Transducer,
                         sample_rate: None,
                         pseudo_streaming: None,
-                        stable_history: None,
                         punctuation: None,
                     });
                     // NeMo CTC streaming model for English (80ms latency)
@@ -203,7 +201,6 @@ impl Default for Config {
                         model_type: ModelType::NemoCtc,
                         sample_rate: Some(16000),
                         pseudo_streaming: None,
-                        stable_history: None,
                         punctuation: None,
                     });
 
@@ -220,7 +217,6 @@ impl Default for Config {
                         model_type: ModelType::Transducer,
                         sample_rate: None,
                         pseudo_streaming: None,
-                        stable_history: None,
                         punctuation: None,
                     });
                     // Russian T-One model temporarily disabled due to incompatibility with current sherpa-rs bindings
@@ -248,7 +244,6 @@ impl Default for Config {
                         model_type: ModelType::Whisper,
                         sample_rate: Some(16000),
                         pseudo_streaming: None,
-                        stable_history: None,
                         punctuation: None,
                     });
 
@@ -265,7 +260,6 @@ impl Default for Config {
                         model_type: ModelType::Whisper,
                         sample_rate: Some(16000),
                         pseudo_streaming: None,
-                        stable_history: None,
                         punctuation: None,
                     });
 
@@ -282,7 +276,6 @@ impl Default for Config {
                         model_type: ModelType::NemoTransducer,
                         sample_rate: Some(16000),
                         pseudo_streaming: None,
-                        stable_history: None,
                         punctuation: None,
                     });
                     models
