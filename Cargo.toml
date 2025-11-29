@@ -47,6 +47,8 @@ bytes = "1.0"
 base64 = "0.21"
 chrono = { version = "0.4", features = ["serde"] }
 fastrand = "2.0"
+clap = { version = "4", features = ["derive"] }
+walkdir = "2"
 
 [[bin]]
 name = "test_parakeet_init"
@@ -59,3 +61,7 @@ path = "test_parakeet_cli.rs"
 [[bin]]
 name = "test_tts"
 path = "src/bin/test_tts.rs"
+
+[[bin]]
+name = "wav_benchmark"
+path = "src/bin/wav_benchmark.rs"

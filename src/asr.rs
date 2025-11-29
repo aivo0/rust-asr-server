@@ -1,41 +1,171 @@
 use crate::config::{Config, AsrConfig, LanguageModel, ModelType, PseudoStreamingConfig, MergeAlgorithm};
 use crate::online_punctuation::{OnlinePunctuation, OnlinePunctuationConfig};
 use crate::parakeet_backend::{ParakeetPool, ParakeetRecognizer};
-// use crate::vad::{VadService, VadResult};  // Temporarily disabled due to sherpa-rs update
 
-// Temporary dummy types for VAD (disabled due to sherpa-rs update)
-#[derive(Clone)]
-struct VadService;
-impl VadService {
-    fn new<T>(_config: &T) -> Result<Self> {
-        Ok(VadService)
-    }
-    #[allow(dead_code)]
-    fn is_speech(&self, _audio: &[f32]) -> bool {
-        true  // Always return true (no VAD)
-    }
-    fn create_session(&self, _session_id: Uuid) -> Result<()> {
-        Ok(())
-    }
-    fn process_audio(&self, _session_id: Uuid, _audio: Vec<f32>) -> Result<VadResult> {
-        Ok(VadResult {
-            has_speech: true,
-            speech_prob: 1.0,
-            speech_segments: vec![],
-        })
-    }
-    fn is_enabled(&self) -> bool {
-        false
-    }
-    fn remove_session(&self, _session_id: Uuid) {}
+// VAD implementation using sherpa_rs_sys directly
+pub struct SileroVad {
+    vad: *const sherpa_rs_sys::SherpaOnnxVoiceActivityDetector,
 }
 
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-struct VadResult {
-    has_speech: bool,
-    speech_prob: f32,
-    speech_segments: Vec<(f32, f32)>,
+unsafe impl Send for SileroVad {}
+unsafe impl Sync for SileroVad {}
+
+impl SileroVad {
+    pub fn new(model_path: &str, sample_rate: i32, threshold: f32, min_silence_duration: f32, min_speech_duration: f32, buffer_size_seconds: f32) -> Result<Self> {
+        let model_cstr = cstring_from_str(model_path);
+        let provider_cstr = cstring_from_str("cpu");
+
+        let silero_config = sherpa_rs_sys::SherpaOnnxSileroVadModelConfig {
+            model: model_cstr.as_ptr(),
+            threshold,
+            min_silence_duration,
+            min_speech_duration,
+            window_size: 512,
+            max_speech_duration: 30.0,  // Max 30 seconds per segment
+        };
+
+        let vad_config = unsafe {
+            sherpa_rs_sys::SherpaOnnxVadModelConfig {
+                debug: 0,
+                provider: provider_cstr.as_ptr(),
+                num_threads: 1,
+                sample_rate,
+                silero_vad: silero_config,
+                ten_vad: mem::zeroed(),
+            }
+        };
+
+        let vad = unsafe {
+            sherpa_rs_sys::SherpaOnnxCreateVoiceActivityDetector(&vad_config, buffer_size_seconds)
+        };
+
+        if vad.is_null() {
+            anyhow::bail!("Failed to create VAD");
+        }
+
+        Ok(Self { vad })
+    }
+
+    pub fn accept_waveform(&mut self, samples: &[f32]) {
+        unsafe {
+            sherpa_rs_sys::SherpaOnnxVoiceActivityDetectorAcceptWaveform(
+                self.vad,
+                samples.as_ptr(),
+                samples.len() as i32,
+            );
+        }
+    }
+
+    pub fn is_speech_detected(&self) -> bool {
+        unsafe { sherpa_rs_sys::SherpaOnnxVoiceActivityDetectorDetected(self.vad) == 1 }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        unsafe { sherpa_rs_sys::SherpaOnnxVoiceActivityDetectorEmpty(self.vad) == 1 }
+    }
+
+    pub fn pop_segment(&mut self) -> Option<Vec<f32>> {
+        if self.is_empty() {
+            return None;
+        }
+
+        unsafe {
+            let segment_ptr = sherpa_rs_sys::SherpaOnnxVoiceActivityDetectorFront(self.vad);
+            if segment_ptr.is_null() {
+                return None;
+            }
+
+            let raw_segment = segment_ptr.read();
+            let samples: &[f32] = std::slice::from_raw_parts(raw_segment.samples, raw_segment.n as usize);
+            let result = samples.to_vec();
+
+            sherpa_rs_sys::SherpaOnnxDestroySpeechSegment(segment_ptr);
+            sherpa_rs_sys::SherpaOnnxVoiceActivityDetectorPop(self.vad);
+
+            Some(result)
+        }
+    }
+
+    pub fn flush(&mut self) {
+        unsafe {
+            sherpa_rs_sys::SherpaOnnxVoiceActivityDetectorFlush(self.vad);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        unsafe {
+            sherpa_rs_sys::SherpaOnnxVoiceActivityDetectorClear(self.vad);
+        }
+    }
+}
+
+impl Drop for SileroVad {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.vad.is_null() {
+                sherpa_rs_sys::SherpaOnnxDestroyVoiceActivityDetector(self.vad);
+            }
+        }
+    }
+}
+
+// VadService wrapper for session-based VAD
+#[derive(Clone)]
+struct VadService {
+    enabled: bool,
+    model_path: String,
+    threshold: f32,
+    min_silence_duration: f32,
+    min_speech_duration: f32,
+}
+
+impl VadService {
+    fn new(config: &crate::config::VadConfig) -> Result<Self> {
+        if !config.enabled {
+            info!("VAD is disabled in configuration");
+            return Ok(Self {
+                enabled: false,
+                model_path: String::new(),
+                threshold: 0.5,
+                min_silence_duration: 0.3,
+                min_speech_duration: 0.2,
+            });
+        }
+
+        let model_path = config.model_path.to_string_lossy().to_string();
+        if !std::path::Path::new(&model_path).exists() {
+            anyhow::bail!("VAD model not found: {}", model_path);
+        }
+
+        info!("VAD service initialized with model: {}", model_path);
+
+        Ok(Self {
+            enabled: true,
+            model_path,
+            threshold: config.threshold,
+            min_silence_duration: config.min_silence_duration,
+            min_speech_duration: config.min_speech_duration,
+        })
+    }
+
+    fn create_vad_instance(&self) -> Result<SileroVad> {
+        SileroVad::new(
+            &self.model_path,
+            16000,  // sample rate
+            self.threshold,
+            self.min_silence_duration,
+            self.min_speech_duration,
+            60.0,   // buffer size in seconds
+        )
+    }
+
+    fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    fn remove_session(&self, _session_id: Uuid) {
+        // VAD cleanup handled by AsrSession drop
+    }
 }
 
 use crate::audio_utils::AudioConverter;
@@ -429,6 +559,9 @@ pub struct AsrSession {
     pub punctuation_enabled: bool,
     // Word stability tracking for CTC models
     pub word_stability: Option<WordStabilityTracker>,
+    // VAD instance for speech boundary detection
+    pub vad: Option<SileroVad>,
+    pub vad_buffer: Vec<f32>,  // Buffer for VAD-grouped audio
 }
 
 #[derive(Debug, Clone)]
@@ -968,6 +1101,22 @@ impl AsrService {
             None
         };
 
+        // Create VAD instance if enabled (for speech boundary detection)
+        let vad = if self.vad_service.is_enabled() {
+            match self.vad_service.create_vad_instance() {
+                Ok(vad_instance) => {
+                    info!("Session {} using VAD for speech boundary detection", session_id);
+                    Some(vad_instance)
+                }
+                Err(e) => {
+                    warn!("Session {} failed to create VAD instance: {}", session_id, e);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let session = AsrSession {
             last_activity: std::time::Instant::now(),
             result_sender,
@@ -990,12 +1139,9 @@ impl AsrService {
             last_raw_text: String::new(),
             punctuation_enabled,
             word_stability,
+            vad,
+            vad_buffer: Vec::new(),
         };
-
-        // Create VAD session
-        if let Err(e) = self.vad_service.create_session(session_id) {
-            warn!("Failed to create VAD session for {}: {}", session_id, e);
-        }
 
         self.active_sessions.write().await.insert(session_id, session);
 
@@ -1074,21 +1220,41 @@ impl AsrService {
                 }
             }
             Some(SessionMode::OnlineStreaming { .. }) => {
-                // Online streaming - process immediately
-                let vad_result = match self.vad_service.process_audio(session_id, audio_chunk.data.clone()) {
-                    Ok(result) => result,
-                    Err(e) => {
-                        warn!("VAD processing failed for session {}: {}", session_id, e);
-                        VadResult {
-                            has_speech: true,
-                            speech_prob: 1.0,
-                            speech_segments: Vec::new(),
-                        }
+                // Online streaming with optional VAD for speech boundary grouping
+
+                // If VAD is enabled, use it to group audio at speech boundaries
+                let segments_to_process: Vec<Vec<f32>> = if let Some(ref mut vad) = session.vad {
+                    // Feed audio to VAD
+                    vad.accept_waveform(&audio_chunk.data);
+
+                    // Also accumulate in vad_buffer for continuous processing
+                    session.vad_buffer.extend_from_slice(&audio_chunk.data);
+
+                    // Collect any complete speech segments (those that ended with silence)
+                    let mut segments = Vec::new();
+                    while let Some(segment) = vad.pop_segment() {
+                        let duration_secs = segment.len() as f32 / 16000.0;
+                        info!("VAD detected speech segment: {:.2}s ({} samples)", duration_secs, segment.len());
+                        segments.push(segment);
                     }
+
+                    // If we have complete segments, clear the vad_buffer (it's been processed)
+                    if !segments.is_empty() {
+                        session.vad_buffer.clear();
+                    }
+
+                    segments
+                } else {
+                    // No VAD - process audio directly
+                    vec![audio_chunk.data.clone()]
                 };
 
-                if vad_result.has_speech || !self.vad_service.is_enabled() {
-                    let samples = audio_chunk.data.clone();
+                // Process each segment
+                for samples in segments_to_process {
+                    if samples.is_empty() {
+                        continue;
+                    }
+
                     let result_sender = session.result_sender.clone();
                     let language = session.language.clone();
                     let assigned_recognizer = match self.get_recognizer_for_session(session_id, &language) {
@@ -1391,7 +1557,7 @@ impl AsrService {
                                                 let text = std::ffi::CStr::from_ptr(text_ptr)
                                                     .to_string_lossy()
                                                     .to_string();
-                                                debug!("Got result text from persistent stream (length: {})", text.len());
+                                                debug!("CTC raw output: '{}'", text);
                                                 text
                                             } else {
                                                 debug!("Result text pointer is null");
@@ -1730,6 +1896,7 @@ impl AsrService {
 
             // Only send if we have text to emit
             if !text_to_emit.trim().is_empty() {
+                info!("EMIT to client: '{}'", text_to_emit);
                 let result = AsrResult {
                     session_id,
                     text: text_to_emit,
@@ -1823,6 +1990,29 @@ impl AsrService {
 
                     // Re-acquire lock for final cleanup
                     sessions = self.active_sessions.write().await;
+                }
+            }
+
+            // For CTC models with VAD, flush any remaining audio in VAD buffer
+            // Note: We just log the flushed segments - the word stability tracker will handle
+            // emitting any remaining buffered words in the CTC flush section below
+            if let Some(session) = sessions.get_mut(&session_id) {
+                if let Some(ref mut vad) = session.vad {
+                    // Flush VAD to signal end of input
+                    vad.flush();
+
+                    // Log any remaining speech segments (already processed by streaming recognizer)
+                    let mut flushed_count = 0;
+                    while let Some(segment) = vad.pop_segment() {
+                        if !segment.is_empty() {
+                            let duration_secs = segment.len() as f32 / 16000.0;
+                            info!("VAD finalization: discarded remaining segment {:.2}s ({} samples)", duration_secs, segment.len());
+                            flushed_count += 1;
+                        }
+                    }
+                    if flushed_count > 0 {
+                        info!("VAD finalization: flushed {} remaining segments for session {}", flushed_count, session_id);
+                    }
                 }
             }
 
