@@ -398,6 +398,9 @@ pub struct AsrSession {
     // VAD instance for speech boundary detection
     pub vad: Option<SileroVad>,
     pub vad_buffer: Vec<f32>,  // Buffer for VAD-grouped audio
+    // Sequence ordering for stream access (prevents out-of-order audio feeding)
+    pub next_chunk_sequence: u64,  // Next sequence number to assign
+    pub completed_chunk_sequence: Arc<std::sync::atomic::AtomicU64>,  // Last completed sequence (tasks wait for their turn)
 }
 
 #[derive(Debug, Clone)]
@@ -957,6 +960,8 @@ impl AsrService {
             punctuation_enabled,
             vad,
             vad_buffer: Vec::new(),
+            next_chunk_sequence: 0,
+            completed_chunk_sequence: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
 
         self.active_sessions.write().await.insert(session_id, session);
@@ -1084,16 +1089,24 @@ impl AsrService {
                     let processing_pool = self._processing_pool.clone();
                     let punctuation = self.punctuation.clone();
 
+                    // Assign sequence number for ordered processing
+                    session.next_chunk_sequence += 1;
+                    let my_sequence = session.next_chunk_sequence;
+                    let completed_sequence = session.completed_chunk_sequence.clone();
+
+                    // Spawn to Rayon pool - sequence numbers ensure in-order processing
                     processing_pool.spawn(move || {
-                        if let Err(e) = Self::process_audio_with_persistent_stream_safe(
+                        if let Err(e) = Self::process_audio_with_persistent_stream_sync(
                             samples,
                             session_id,
                             result_sender,
                             assigned_recognizer,
                             active_sessions,
-                            punctuation
+                            punctuation,
+                            my_sequence,
+                            completed_sequence,
                         ) {
-                            error!("Error in Rayon processing for session {}: {}", session_id, e);
+                            error!("Error processing audio for session {}: {}", session_id, e);
                         }
                     });
                 }
@@ -1282,16 +1295,42 @@ impl AsrService {
         Ok(())
     }
 
-    fn process_audio_with_persistent_stream_safe(
+    /// Synchronous version for OnlineStreaming - uses sequence numbers to ensure in-order processing
+    fn process_audio_with_persistent_stream_sync(
         samples: Vec<f32>,
         session_id: Uuid,
         result_sender: mpsc::UnboundedSender<AsrResult>,
         assigned_recognizer: Arc<Mutex<Option<OnlineRecognizer>>>,
         active_sessions: Arc<RwLock<HashMap<Uuid, AsrSession>>>,
         punctuation: Option<Arc<Mutex<OnlinePunctuation>>>,
+        my_sequence: u64,
+        completed_sequence: Arc<std::sync::atomic::AtomicU64>,
     ) -> Result<()> {
-        debug!("process_audio_with_persistent_stream_safe called with {} samples for session {}",
-               samples.len(), session_id);
+        use std::sync::atomic::Ordering;
+
+        debug!("process_audio_with_persistent_stream_sync called with {} samples for session {}, sequence {}",
+               samples.len(), session_id, my_sequence);
+
+        // Wait for our turn - ensure chunks are processed in order
+        // Use yield_now() instead of spin_loop() to avoid starving the thread pool
+        let expected = my_sequence - 1;
+        let mut wait_count = 0;
+        while completed_sequence.load(Ordering::Acquire) != expected {
+            wait_count += 1;
+            if wait_count % 1000 == 0 {
+                debug!("Session {} sequence {} waiting for {} (current: {}), waited {} iterations",
+                       session_id, my_sequence, expected, completed_sequence.load(Ordering::Acquire), wait_count);
+            }
+            // Yield to allow other threads to run (prevents starvation)
+            std::thread::yield_now();
+            // Add a longer sleep after initial yields to reduce CPU usage
+            if wait_count > 100 {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        if wait_count > 0 {
+            debug!("Session {} sequence {} proceeding (waited {} iterations)", session_id, my_sequence, wait_count);
+        }
 
         let recognizer_guard = assigned_recognizer.lock().unwrap();
 
@@ -1624,8 +1663,12 @@ impl AsrService {
             }
         }
 
+        // Mark this sequence as completed so next chunk can proceed
+        completed_sequence.store(my_sequence, Ordering::Release);
+
         Ok(())
     }
+
     pub async fn finalize_session(&self, session_id: Uuid) -> Result<()> {
         let mut sessions = self.active_sessions.write().await;
 
@@ -1633,6 +1676,48 @@ impl AsrService {
             let result_sender = session.result_sender.clone();
 
             info!("Finalizing session {}", session_id);
+
+            // For OnlineStreaming mode, wait for all in-flight chunks to complete
+            if matches!(&session.mode, Some(SessionMode::OnlineStreaming { .. })) {
+                let total_dispatched = session.next_chunk_sequence;
+                let completed_sequence = session.completed_chunk_sequence.clone();
+
+                if total_dispatched > 0 {
+                    // Drop the lock while we wait for chunks to complete
+                    drop(sessions);
+
+                    use std::sync::atomic::Ordering;
+                    let start_wait = std::time::Instant::now();
+                    let timeout = std::time::Duration::from_secs(60); // Max 60 seconds wait
+
+                    info!("Session {} waiting for {} chunks to complete (currently at {})",
+                          session_id, total_dispatched, completed_sequence.load(Ordering::Acquire));
+
+                    while completed_sequence.load(Ordering::Acquire) < total_dispatched {
+                        if start_wait.elapsed() > timeout {
+                            warn!("Session {} timed out waiting for chunks (completed {} of {})",
+                                  session_id, completed_sequence.load(Ordering::Acquire), total_dispatched);
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+
+                    info!("Session {} all {} chunks completed", session_id, total_dispatched);
+
+                    // Re-acquire the lock
+                    sessions = self.active_sessions.write().await;
+                }
+            }
+
+            // Re-check session exists after potential wait
+            let session = match sessions.get(&session_id) {
+                Some(s) => s,
+                None => {
+                    warn!("Session {} disappeared during finalization wait", session_id);
+                    return Ok(());
+                }
+            };
+            let result_sender = session.result_sender.clone();
 
             // For offline buffered models, process any remaining samples before finalizing
             if let Some(SessionMode::OfflineBuffered { .. }) = &session.mode {
