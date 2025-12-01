@@ -398,9 +398,6 @@ pub struct AsrSession {
     // VAD instance for speech boundary detection
     pub vad: Option<SileroVad>,
     pub vad_buffer: Vec<f32>,  // Buffer for VAD-grouped audio
-    // Sequence ordering for stream access (prevents out-of-order audio feeding)
-    pub next_chunk_sequence: u64,  // Next sequence number to assign
-    pub completed_chunk_sequence: Arc<std::sync::atomic::AtomicU64>,  // Last completed sequence (tasks wait for their turn)
 }
 
 #[derive(Debug, Clone)]
@@ -960,8 +957,6 @@ impl AsrService {
             punctuation_enabled,
             vad,
             vad_buffer: Vec::new(),
-            next_chunk_sequence: 0,
-            completed_chunk_sequence: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
 
         self.active_sessions.write().await.insert(session_id, session);
@@ -1070,46 +1065,54 @@ impl AsrService {
                     vec![audio_chunk.data.clone()]
                 };
 
-                // Process each segment
+                // Collect data needed for processing before dropping the lock
+                let result_sender = session.result_sender.clone();
+                let language = session.language.clone();
+                let assigned_recognizer = match self.get_recognizer_for_session(session_id, &language) {
+                    Some(recognizer) => recognizer,
+                    None => {
+                        warn!("No recognizer available for language '{}' in session {}", language, session_id);
+                        return Ok(());
+                    }
+                };
+                let active_sessions = self.active_sessions.clone();
+                let punctuation = self.punctuation.clone();
+
+                // Drop the sessions lock before blocking processing
+                drop(sessions);
+
+                // Process each segment synchronously - no parallelism needed within a session
+                // since OnlineStream is stateful and requires sequential audio feeding
                 for samples in segments_to_process {
                     if samples.is_empty() {
                         continue;
                     }
 
-                    let result_sender = session.result_sender.clone();
-                    let language = session.language.clone();
-                    let assigned_recognizer = match self.get_recognizer_for_session(session_id, &language) {
-                        Some(recognizer) => recognizer,
-                        None => {
-                            warn!("No recognizer available for language '{}' in session {}", language, session_id);
-                            return Ok(());
-                        }
-                    };
-                    let active_sessions = self.active_sessions.clone();
-                    let processing_pool = self._processing_pool.clone();
-                    let punctuation = self.punctuation.clone();
+                    let result_sender_clone = result_sender.clone();
+                    let assigned_recognizer_clone = assigned_recognizer.clone();
+                    let active_sessions_clone = active_sessions.clone();
+                    let punctuation_clone = punctuation.clone();
 
-                    // Assign sequence number for ordered processing
-                    session.next_chunk_sequence += 1;
-                    let my_sequence = session.next_chunk_sequence;
-                    let completed_sequence = session.completed_chunk_sequence.clone();
-
-                    // Spawn to Rayon pool - sequence numbers ensure in-order processing
-                    processing_pool.spawn(move || {
-                        if let Err(e) = Self::process_audio_with_persistent_stream_sync(
+                    // Use spawn_blocking to run CPU-intensive work off the async runtime
+                    let process_result = tokio::task::spawn_blocking(move || {
+                        Self::process_audio_with_persistent_stream(
                             samples,
                             session_id,
-                            result_sender,
-                            assigned_recognizer,
-                            active_sessions,
-                            punctuation,
-                            my_sequence,
-                            completed_sequence,
-                        ) {
-                            error!("Error processing audio for session {}: {}", session_id, e);
-                        }
-                    });
+                            result_sender_clone,
+                            assigned_recognizer_clone,
+                            active_sessions_clone,
+                            punctuation_clone,
+                        )
+                    }).await;
+
+                    if let Err(e) = process_result {
+                        error!("Task join error for session {}: {}", session_id, e);
+                    } else if let Ok(Err(e)) = process_result {
+                        error!("Error processing audio for session {}: {}", session_id, e);
+                    }
                 }
+
+                return Ok(());
             }
             Some(SessionMode::OfflineBuffered { buffer_size_seconds, pseudo_streaming_config }) => {
                 // Offline buffered - accumulate and process
@@ -1295,42 +1298,17 @@ impl AsrService {
         Ok(())
     }
 
-    /// Synchronous version for OnlineStreaming - uses sequence numbers to ensure in-order processing
-    fn process_audio_with_persistent_stream_sync(
+    /// Process audio for OnlineStreaming mode - called synchronously via spawn_blocking
+    fn process_audio_with_persistent_stream(
         samples: Vec<f32>,
         session_id: Uuid,
         result_sender: mpsc::UnboundedSender<AsrResult>,
         assigned_recognizer: Arc<Mutex<Option<OnlineRecognizer>>>,
         active_sessions: Arc<RwLock<HashMap<Uuid, AsrSession>>>,
         punctuation: Option<Arc<Mutex<OnlinePunctuation>>>,
-        my_sequence: u64,
-        completed_sequence: Arc<std::sync::atomic::AtomicU64>,
     ) -> Result<()> {
-        use std::sync::atomic::Ordering;
-
-        debug!("process_audio_with_persistent_stream_sync called with {} samples for session {}, sequence {}",
-               samples.len(), session_id, my_sequence);
-
-        // Wait for our turn - ensure chunks are processed in order
-        // Use yield_now() instead of spin_loop() to avoid starving the thread pool
-        let expected = my_sequence - 1;
-        let mut wait_count = 0;
-        while completed_sequence.load(Ordering::Acquire) != expected {
-            wait_count += 1;
-            if wait_count % 1000 == 0 {
-                debug!("Session {} sequence {} waiting for {} (current: {}), waited {} iterations",
-                       session_id, my_sequence, expected, completed_sequence.load(Ordering::Acquire), wait_count);
-            }
-            // Yield to allow other threads to run (prevents starvation)
-            std::thread::yield_now();
-            // Add a longer sleep after initial yields to reduce CPU usage
-            if wait_count > 100 {
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-        }
-        if wait_count > 0 {
-            debug!("Session {} sequence {} proceeding (waited {} iterations)", session_id, my_sequence, wait_count);
-        }
+        debug!("process_audio_with_persistent_stream called with {} samples for session {}",
+               samples.len(), session_id);
 
         let recognizer_guard = assigned_recognizer.lock().unwrap();
 
@@ -1663,9 +1641,6 @@ impl AsrService {
             }
         }
 
-        // Mark this sequence as completed so next chunk can proceed
-        completed_sequence.store(my_sequence, Ordering::Release);
-
         Ok(())
     }
 
@@ -1673,43 +1648,7 @@ impl AsrService {
         let mut sessions = self.active_sessions.write().await;
 
         if let Some(session) = sessions.get(&session_id) {
-            let result_sender = session.result_sender.clone();
-
             info!("Finalizing session {}", session_id);
-
-            // For OnlineStreaming mode, wait for all in-flight chunks to complete
-            if matches!(&session.mode, Some(SessionMode::OnlineStreaming { .. })) {
-                let total_dispatched = session.next_chunk_sequence;
-                let completed_sequence = session.completed_chunk_sequence.clone();
-
-                if total_dispatched > 0 {
-                    // Drop the lock while we wait for chunks to complete
-                    drop(sessions);
-
-                    use std::sync::atomic::Ordering;
-
-                    info!("Session {} waiting for {} chunks to complete (currently at {})",
-                          session_id, total_dispatched, completed_sequence.load(Ordering::Acquire));
-
-                    while completed_sequence.load(Ordering::Acquire) < total_dispatched {
-                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                    }
-
-                    info!("Session {} all {} chunks completed", session_id, total_dispatched);
-
-                    // Re-acquire the lock
-                    sessions = self.active_sessions.write().await;
-                }
-            }
-
-            // Re-check session exists after potential wait
-            let session = match sessions.get(&session_id) {
-                Some(s) => s,
-                None => {
-                    warn!("Session {} disappeared during finalization wait", session_id);
-                    return Ok(());
-                }
-            };
             let result_sender = session.result_sender.clone();
 
             // For offline buffered models, process any remaining samples before finalizing
