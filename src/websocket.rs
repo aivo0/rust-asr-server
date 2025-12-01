@@ -76,13 +76,15 @@ pub async fn handle_websocket(socket: WebSocket, asr_service: AsrService) {
     let (mut sender, mut receiver) = socket.split();
     let mut session_id: Option<Uuid> = None;
     let mut result_receiver: Option<tokio::sync::mpsc::UnboundedReceiver<AsrResult>> = None;
+    let mut finalization_in_progress = false;  // Track if Stop/UtteranceEnd triggered finalization
+    let mut client_closed = false;  // Track if client sent Close
 
     info!("New WebSocket connection established");
 
     loop {
         tokio::select! {
-            // Handle incoming WebSocket messages
-            msg = receiver.next() => {
+            // Handle incoming WebSocket messages (only if client hasn't closed)
+            msg = receiver.next(), if !client_closed => {
                 match msg {
                     Some(Ok(Message::Text(text))) => {
                         if let Err(e) = handle_text_message(
@@ -91,6 +93,7 @@ pub async fn handle_websocket(socket: WebSocket, asr_service: AsrService) {
                             &asr_service,
                             &mut session_id,
                             &mut result_receiver,
+                            &mut finalization_in_progress,
                         ).await {
                             error!("Error handling text message: {}", e);
                             let _ = send_error_message(&mut sender, &format!("Error: {}", e)).await;
@@ -112,8 +115,15 @@ pub async fn handle_websocket(socket: WebSocket, asr_service: AsrService) {
                         }
                     }
                     Some(Ok(Message::Close(_))) => {
-                        info!("WebSocket connection closed by client");
-                        break;
+                        info!("WebSocket Close received from client");
+                        if finalization_in_progress {
+                            // Don't break - keep sending results until processing completes
+                            info!("Finalization in progress - continuing to send results");
+                            client_closed = true;
+                        } else {
+                            info!("No finalization in progress - closing connection");
+                            break;
+                        }
                     }
                     Some(Ok(Message::Ping(data))) => {
                         debug!("Received ping, sending pong");
@@ -141,16 +151,33 @@ pub async fn handle_websocket(socket: WebSocket, asr_service: AsrService) {
                 match &mut result_receiver {
                     Some(rx) => rx.recv().await,
                     None => {
-                        // If no receiver, wait indefinitely
-                        tokio::time::sleep(Duration::from_secs(3600)).await;
-                        None
+                        // If no receiver, wait indefinitely (unless client closed)
+                        if client_closed {
+                            None  // Exit if client closed and no receiver
+                        } else {
+                            tokio::time::sleep(Duration::from_secs(3600)).await;
+                            None
+                        }
                     }
                 }
             } => {
-                if let Some(asr_result) = result {
-                    if let Err(e) = send_transcript_message(&mut sender, &asr_result).await {
-                        error!("Failed to send transcript: {}", e);
-                        break;
+                match result {
+                    Some(asr_result) => {
+                        if let Err(e) = send_transcript_message(&mut sender, &asr_result).await {
+                            error!("Failed to send transcript: {}", e);
+                            // Don't break immediately on send error during finalization
+                            // The error might be recoverable or we should still try to process
+                            if !finalization_in_progress {
+                                break;
+                            }
+                        }
+                    }
+                    None => {
+                        // Result channel closed - processing complete
+                        if finalization_in_progress {
+                            info!("Result channel closed - finalization complete");
+                            break;
+                        }
                     }
                 }
             }
@@ -159,8 +186,63 @@ pub async fn handle_websocket(socket: WebSocket, asr_service: AsrService) {
 
     // Cleanup session if it exists
     if let Some(sid) = session_id {
-        if let Err(e) = asr_service.finalize_session(sid).await {
-            error!("Error finalizing session {}: {}", sid, e);
+        // Keep sending results while finalization processes remaining audio
+        // This is critical for slow models (e.g., 1040ms) that continue processing
+        // after the client has sent all audio and closed the connection
+        if let Some(mut rx) = result_receiver.take() {
+            info!("WebSocket entering finalization - continuing to send transcripts for session {}", sid);
+
+            // Start finalization in background so we can continue sending results
+            let asr_clone = asr_service.clone();
+            let mut finalize_handle = tokio::spawn(async move {
+                asr_clone.finalize_session(sid).await
+            });
+
+            // Keep sending transcripts until finalization completes
+            loop {
+                tokio::select! {
+                    // Send any pending results
+                    result = rx.recv() => {
+                        match result {
+                            Some(asr_result) => {
+                                if let Err(e) = send_transcript_message(&mut sender, &asr_result).await {
+                                    error!("Failed to send final transcript: {}", e);
+                                    break;
+                                }
+                            }
+                            None => {
+                                // Channel closed, finalization complete
+                                info!("Result channel closed for session {}", sid);
+                                break;
+                            }
+                        }
+                    }
+                    // Also check if finalize completed (channel should close, but be safe)
+                    result = &mut finalize_handle => {
+                        match result {
+                            Ok(Ok(())) => {
+                                info!("Finalization completed for session {}", sid);
+                            }
+                            Ok(Err(e)) => {
+                                error!("Error during finalization for session {}: {}", sid, e);
+                            }
+                            Err(e) => {
+                                error!("Finalize task panicked for session {}: {}", sid, e);
+                            }
+                        }
+                        // Drain any remaining results in the channel
+                        while let Ok(asr_result) = rx.try_recv() {
+                            let _ = send_transcript_message(&mut sender, &asr_result).await;
+                        }
+                        break;
+                    }
+                }
+            }
+        } else {
+            // No receiver, just finalize
+            if let Err(e) = asr_service.finalize_session(sid).await {
+                error!("Error finalizing session {}: {}", sid, e);
+            }
         }
         info!("WebSocket connection closed, session {} finalized", sid);
     }
@@ -172,6 +254,7 @@ async fn handle_text_message(
     asr_service: &AsrService,
     session_id: &mut Option<Uuid>,
     result_receiver: &mut Option<tokio::sync::mpsc::UnboundedReceiver<AsrResult>>,
+    finalization_in_progress: &mut bool,
 ) -> anyhow::Result<()> {
     let client_msg: ClientMessage = serde_json::from_str(text)
         .map_err(|e| anyhow::anyhow!("Invalid JSON message: {}", e))?;
@@ -284,28 +367,38 @@ async fn handle_text_message(
         }
 
         ClientMessage::UtteranceEnd => {
-            if let Some(sid) = session_id.take() {
-                info!("Received utterance_end for session: {}", sid);
-                // Note: finalize_utterance method not implemented, using finalize_session instead
-                asr_service.finalize_session(sid).await?;
-                // Don't set result_receiver = None here - let queued results be sent first
+            if let Some(sid) = *session_id {
+                info!("Received utterance_end for session: {} - spawning finalization in background", sid);
+                *finalization_in_progress = true;  // Signal that we're finalizing
+                // Spawn finalization in background so we can continue sending results
+                let asr_clone = asr_service.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = asr_clone.finalize_session(sid).await {
+                        error!("Error finalizing session {}: {}", sid, e);
+                    }
+                    info!("Background finalization completed for session: {}", sid);
+                });
+                // Don't clear session_id - let results continue flowing
             } else {
                 warn!("Received utterance_end but no active session");
             }
         }
 
         ClientMessage::Stop => {
-            if let Some(sid) = session_id.take() {
-                asr_service.finalize_session(sid).await?;
-                // Don't set result_receiver = None here - let queued results be sent first
-                // The receiver will be dropped naturally when the connection closes
-
-                let session_ended_msg = ServerMessage::SessionEnded {
-                    session_id: sid.to_string(),
-                };
-
-                send_message(sender, &session_ended_msg).await?;
-                info!("Stopped ASR session: {}", sid);
+            if let Some(sid) = *session_id {
+                info!("Received Stop for session: {} - spawning finalization in background", sid);
+                *finalization_in_progress = true;  // Signal that we're finalizing
+                // Spawn finalization in background so we can continue sending results
+                // The main loop will keep processing results while finalization happens
+                let asr_clone = asr_service.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = asr_clone.finalize_session(sid).await {
+                        error!("Error finalizing session {}: {}", sid, e);
+                    }
+                    info!("Background finalization completed for session: {}", sid);
+                });
+                // Don't clear session_id yet - let results continue flowing
+                // Session will be cleaned up when loop exits
             }
         }
 

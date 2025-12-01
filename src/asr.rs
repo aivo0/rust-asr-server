@@ -398,6 +398,10 @@ pub struct AsrSession {
     // VAD instance for speech boundary detection
     pub vad: Option<SileroVad>,
     pub vad_buffer: Vec<f32>,  // Buffer for VAD-grouped audio
+    // Channel for queuing audio chunks (OnlineStreaming mode)
+    pub audio_queue_sender: Option<mpsc::UnboundedSender<Vec<f32>>>,
+    // Handle to the background processing task
+    pub processing_task: Option<Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -935,6 +939,59 @@ impl AsrService {
             None
         };
 
+        // For OnlineStreaming mode, create a channel and spawn a background processing task
+        let (audio_queue_sender, processing_task) = if matches!(&mode, Some(SessionMode::OnlineStreaming { .. })) {
+            let (tx, mut rx) = mpsc::unbounded_channel::<Vec<f32>>();
+
+            // Clone what we need for the background task
+            let result_sender_clone = result_sender.clone();
+            let active_sessions = self.active_sessions.clone();
+            let punctuation = self.punctuation.clone();
+            let assigned_recognizer = self.get_recognizer_for_session(session_id, language);
+
+            let task = if let Some(recognizer) = assigned_recognizer {
+                Some(tokio::spawn(async move {
+                    // Process audio chunks from the queue in order
+                    while let Some(samples) = rx.recv().await {
+                        if samples.is_empty() {
+                            continue;
+                        }
+
+                        let result_sender_clone2 = result_sender_clone.clone();
+                        let recognizer_clone = recognizer.clone();
+                        let active_sessions_clone = active_sessions.clone();
+                        let punctuation_clone = punctuation.clone();
+
+                        // Process synchronously within the task
+                        let process_result = tokio::task::spawn_blocking(move || {
+                            AsrService::process_audio_with_persistent_stream(
+                                samples,
+                                session_id,
+                                result_sender_clone2,
+                                recognizer_clone,
+                                active_sessions_clone,
+                                punctuation_clone,
+                            )
+                        }).await;
+
+                        if let Err(e) = process_result {
+                            error!("Task join error for session {}: {}", session_id, e);
+                        } else if let Ok(Err(e)) = process_result {
+                            error!("Error processing audio for session {}: {}", session_id, e);
+                        }
+                    }
+                    info!("Session {} audio processing task completed", session_id);
+                }))
+            } else {
+                warn!("No recognizer available for OnlineStreaming session {}", session_id);
+                None
+            };
+
+            (Some(tx), task.map(|t| Arc::new(tokio::sync::Mutex::new(Some(t)))))
+        } else {
+            (None, None)
+        };
+
         let session = AsrSession {
             last_activity: std::time::Instant::now(),
             result_sender,
@@ -957,6 +1014,8 @@ impl AsrService {
             punctuation_enabled,
             vad,
             vad_buffer: Vec::new(),
+            audio_queue_sender,
+            processing_task,
         };
 
         self.active_sessions.write().await.insert(session_id, session);
@@ -1036,80 +1095,40 @@ impl AsrService {
                 }
             }
             Some(SessionMode::OnlineStreaming { .. }) => {
-                // Online streaming with optional VAD for speech boundary grouping
+                // Online streaming - queue audio chunks for background processing
+                // This allows WebSocket receive to continue without blocking
 
-                // If VAD is enabled, use it to group audio at speech boundaries
-                let segments_to_process: Vec<Vec<f32>> = if let Some(ref mut vad) = session.vad {
+                let samples = if let Some(ref mut vad) = session.vad {
                     // Feed audio to VAD
                     vad.accept_waveform(&audio_chunk.data);
-
-                    // Also accumulate in vad_buffer for continuous processing
                     session.vad_buffer.extend_from_slice(&audio_chunk.data);
 
-                    // Collect any complete speech segments (those that ended with silence)
-                    let mut segments = Vec::new();
-                    while let Some(segment) = vad.pop_segment() {
+                    // Check for complete speech segments
+                    if let Some(segment) = vad.pop_segment() {
                         let duration_secs = segment.len() as f32 / 16000.0;
                         info!("VAD detected speech segment: {:.2}s ({} samples)", duration_secs, segment.len());
-                        segments.push(segment);
-                    }
-
-                    // If we have complete segments, clear the vad_buffer (it's been processed)
-                    if !segments.is_empty() {
                         session.vad_buffer.clear();
-                    }
-
-                    segments
-                } else {
-                    // No VAD - process audio directly
-                    vec![audio_chunk.data.clone()]
-                };
-
-                // Collect data needed for processing before dropping the lock
-                let result_sender = session.result_sender.clone();
-                let language = session.language.clone();
-                let assigned_recognizer = match self.get_recognizer_for_session(session_id, &language) {
-                    Some(recognizer) => recognizer,
-                    None => {
-                        warn!("No recognizer available for language '{}' in session {}", language, session_id);
+                        segment
+                    } else {
+                        // No complete segment yet, skip processing
                         return Ok(());
                     }
+                } else {
+                    // No VAD - process audio chunk directly
+                    audio_chunk.data.clone()
                 };
-                let active_sessions = self.active_sessions.clone();
-                let punctuation = self.punctuation.clone();
 
-                // Drop the sessions lock before blocking processing
-                drop(sessions);
+                if samples.is_empty() {
+                    return Ok(());
+                }
 
-                // Process each segment synchronously - no parallelism needed within a session
-                // since OnlineStream is stateful and requires sequential audio feeding
-                for samples in segments_to_process {
-                    if samples.is_empty() {
-                        continue;
+                // Send to the audio queue for background processing
+                if let Some(ref sender) = session.audio_queue_sender {
+                    if let Err(e) = sender.send(samples) {
+                        error!("Failed to queue audio for session {}: {}", session_id, e);
                     }
-
-                    let result_sender_clone = result_sender.clone();
-                    let assigned_recognizer_clone = assigned_recognizer.clone();
-                    let active_sessions_clone = active_sessions.clone();
-                    let punctuation_clone = punctuation.clone();
-
-                    // Use spawn_blocking to run CPU-intensive work off the async runtime
-                    let process_result = tokio::task::spawn_blocking(move || {
-                        Self::process_audio_with_persistent_stream(
-                            samples,
-                            session_id,
-                            result_sender_clone,
-                            assigned_recognizer_clone,
-                            active_sessions_clone,
-                            punctuation_clone,
-                        )
-                    }).await;
-
-                    if let Err(e) = process_result {
-                        error!("Task join error for session {}: {}", session_id, e);
-                    } else if let Ok(Err(e)) = process_result {
-                        error!("Error processing audio for session {}: {}", session_id, e);
-                    }
+                } else {
+                    warn!("No audio queue sender for OnlineStreaming session {}", session_id);
                 }
 
                 return Ok(());
@@ -1649,6 +1668,47 @@ impl AsrService {
 
         if let Some(session) = sessions.get(&session_id) {
             info!("Finalizing session {}", session_id);
+            let result_sender = session.result_sender.clone();
+
+            // For OnlineStreaming mode, close the channel and wait for processing to complete
+            if matches!(&session.mode, Some(SessionMode::OnlineStreaming { .. })) {
+                let processing_task = session.processing_task.clone();
+
+                // Need mutable access to drop the sender
+                drop(sessions);
+                {
+                    let mut sessions_write = self.active_sessions.write().await;
+                    if let Some(session_mut) = sessions_write.get_mut(&session_id) {
+                        // Drop the sender to close the channel
+                        session_mut.audio_queue_sender = None;
+                        info!("Session {} closed audio queue channel", session_id);
+                    }
+                }
+
+                // Wait for the background processing task to complete
+                if let Some(task_mutex) = processing_task {
+                    info!("Session {} waiting for audio processing to complete", session_id);
+                    let mut task_guard = task_mutex.lock().await;
+                    if let Some(task) = task_guard.take() {
+                        if let Err(e) = task.await {
+                            error!("Session {} processing task failed: {}", session_id, e);
+                        }
+                    }
+                    info!("Session {} audio processing complete", session_id);
+                }
+
+                // Re-acquire lock
+                sessions = self.active_sessions.write().await;
+            }
+
+            // Re-get session reference after potential re-lock
+            let session = match sessions.get(&session_id) {
+                Some(s) => s,
+                None => {
+                    warn!("Session {} disappeared during finalization", session_id);
+                    return Ok(());
+                }
+            };
             let result_sender = session.result_sender.clone();
 
             // For offline buffered models, process any remaining samples before finalizing
