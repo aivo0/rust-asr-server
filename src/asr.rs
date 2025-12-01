@@ -1687,18 +1687,11 @@ impl AsrService {
                     drop(sessions);
 
                     use std::sync::atomic::Ordering;
-                    let start_wait = std::time::Instant::now();
-                    let timeout = std::time::Duration::from_secs(60); // Max 60 seconds wait
 
                     info!("Session {} waiting for {} chunks to complete (currently at {})",
                           session_id, total_dispatched, completed_sequence.load(Ordering::Acquire));
 
                     while completed_sequence.load(Ordering::Acquire) < total_dispatched {
-                        if start_wait.elapsed() > timeout {
-                            warn!("Session {} timed out waiting for chunks (completed {} of {})",
-                                  session_id, completed_sequence.load(Ordering::Acquire), total_dispatched);
-                            break;
-                        }
                         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
                     }
 
