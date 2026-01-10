@@ -64,3 +64,10 @@ models/**/*.py
 
 # Claude Code directory
 .claude/
+
+# Test files
+test_*.wav
+test_*.txt
+
+# Additional model directories
+models/streaming-zipformer-en-2023-06-26/

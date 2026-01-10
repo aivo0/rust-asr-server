@@ -12,19 +12,19 @@ This server follows the optimal pattern for streaming ASR:
 
 ## Features
 
-- 🚀 **High Performance**: Async I/O for WebSocket handling + parallel threads for CPU-intensive ASR
-- 🔧 **Configurable**: TOML-based configuration system
-- 📡 **WebSocket Streaming**: Real-time audio streaming and transcription results
-- 🎯 **Sherpa-ONNX Integration**: Real sherpa-onnx with Estonian-English streaming zipformer model
-- 🎙️ **Whisper Support**: OpenAI Whisper Large-v3 and Turbo models for offline transcription
-- 🎯 **Parakeet EOU Support**: NVIDIA Parakeet Realtime EOU 120M for low-latency English streaming
-- 🎯 **FastConformer Support**: NVIDIA FastConformer streaming models (80ms/1040ms latency)
-- 🎯 **Parakeet TDT Support**: NVIDIA Parakeet TDT 0.6B-v3 model for 25 European languages
-- ✏️ **Automatic Punctuation**: CT-Transformer punctuation model adds commas, periods, and capitalization
-- 🌍 **Multi-Language**: Estonian, English, Russian, Ukrainian, and 21 more European languages
-- 🎵 **Multi-Format Audio**: Support for Opus, FLAC, WAV, MP3, and AAC audio formats
-- 🛡️ **Safe & Fast**: Built with Rust for memory safety and performance
-- 🌍 **Production Ready**: Successfully bypassed sherpa-rs build issues using git dependency
+- **High Performance**: Async I/O for WebSocket handling + parallel threads for CPU-intensive ASR
+- **Configurable**: TOML-based configuration system
+- **WebSocket Streaming**: Real-time audio streaming and transcription results
+- **Sherpa-ONNX Integration**: Real sherpa-onnx with Estonian-English streaming zipformer model
+- **Whisper Support**: OpenAI Whisper Large-v3 and Turbo models for offline transcription
+- **Parakeet EOU Support**: NVIDIA Parakeet Realtime EOU 120M for low-latency English streaming
+- **FastConformer Support**: NVIDIA FastConformer streaming models (80ms/1040ms latency)
+- **Parakeet TDT Support**: NVIDIA Parakeet TDT 0.6B-v3 model for 25 European languages
+- **Automatic Punctuation**: CT-Transformer punctuation model adds commas, periods, and capitalization
+- **Multi-Language**: Estonian, English, Russian, Ukrainian, and 21 more European languages
+- **Multi-Format Audio**: Support for Opus, FLAC, WAV, MP3, and AAC audio formats
+- **Safe & Fast**: Built with Rust for memory safety and performance
+- **Production Ready**: Powers the ASR backend at tekstiks.ee
 
 ## Quick Start
 
@@ -63,19 +63,14 @@ For batch transcription of audio files using Whisper models:
    ffmpeg -i audio.opus -ar 16000 -ac 1 audio.wav
    ```
 
-2. **Run transcription with both models:**
+2. **Run transcription:**
    ```bash
    # Ensure library path is set
    export LD_LIBRARY_PATH="/path/to/sherpa/lib:$LD_LIBRARY_PATH"
 
-   # Run transcription binaries
-   cargo run --bin whisper_simple_test
-   cargo run --bin transcribe_with_working_models
+   # Run opus transcription binary
+   cargo run --bin transcribe_opus -- input.opus
    ```
-
-3. **Example output files:**
-   - `audio_whisper_large_v3.txt` - Large-v3 transcription
-   - `audio_whisper_turbo.txt` - Turbo transcription
 
 ## WebSocket Protocol
 
@@ -367,7 +362,7 @@ To convert NVIDIA NeMo models to sherpa-onnx format:
 pip install nemo_toolkit[asr] onnx
 
 # Use the export script (for FastConformer transducer)
-python models/export_fastconformer_transducer.py
+python scripts/export_fastconformer_rnnt.py
 
 # Or use sherpa-onnx's official conversion scripts
 # See: https://github.com/k2-fsa/sherpa-onnx/blob/master/scripts/nemo/
@@ -478,7 +473,7 @@ src/
 
 ## Sherpa-ONNX Integration
 
-✅ **Real sherpa-onnx is now integrated!**
+**Real sherpa-onnx is now integrated!**
 
 The server uses:
 - **Model**: Estonian-English streaming zipformer from TalTechNLP
@@ -522,7 +517,7 @@ If you encounter runtime errors like `libsherpa-onnx-c-api.so => not found` or `
 4. **Example with working desktop-asr setup:**
    ```bash
    export LD_LIBRARY_PATH="/home/aivo/dev2/desktop-asr/dist/lib:$LD_LIBRARY_PATH"
-   cargo run --bin transcribe_with_working_models
+   cargo run
    ```
 
 **Note:** This issue typically occurs after a `cargo clean` rebuild or when sherpa-rs downloads/builds new binaries but doesn't place them in the system library path.

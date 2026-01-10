@@ -2,7 +2,7 @@
 name = "rust-asr-server"
 version = "0.1.0"
 edition = "2021"
-authors = ["Your Name <your.email@example.com>"]
+authors = ["Aivo Olev <aivo.olev@taltech.ee>"]
 description = "A high-performance WebSocket streaming ASR server using sherpa-onnx"
 
 [dependencies]
@@ -50,18 +50,3 @@ fastrand = "2.0"
 clap = { version = "4", features = ["derive"] }
 walkdir = "2"
 
-[[bin]]
-name = "test_parakeet_init"
-path = "test_parakeet_init.rs"
-
-[[bin]]
-name = "test_parakeet_cli"
-path = "test_parakeet_cli.rs"
-
-[[bin]]
-name = "test_tts"
-path = "src/bin/test_tts.rs"
-
-[[bin]]
-name = "wav_benchmark"
-path = "src/bin/wav_benchmark.rs"
