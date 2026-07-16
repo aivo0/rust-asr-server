@@ -22,6 +22,10 @@ sherpa-rs = { git = "https://github.com/thewh1teagle/sherpa-rs.git", rev = "6b17
 parakeet-rs = { git = "https://github.com/altunenes/parakeet-rs.git" }
 hound = "3.5"
 
+# Speaker diarization: embedding inference (same ort as parakeet-rs) + agglomerative clustering
+ort = { version = "2.0.0-rc.10", features = ["download-binaries"] }
+kodama = "0.3"
+
 # Audio format conversion and processing
 symphonia = { version = "0.5", features = ["flac", "wav", "mp3", "aac", "ogg"] }
 rubato = "0.15"  # For sample rate conversion

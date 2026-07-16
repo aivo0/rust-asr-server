@@ -143,6 +143,72 @@ For batch transcription of audio files using Whisper models:
    }
    ```
 
+## Real-Time Speaker Diarization
+
+Optional per-session speaker diarization with known-speaker identification,
+compatible with [offline-asr](../offline-asr) rosters. Enable it in
+`config.toml` (`[diarization] enabled = true`) and opt in per session:
+
+```json
+{ "type": "start", "language": "en", "diarize": true }
+```
+
+Audio is VAD-segmented, each speech window is embedded with a ReDimNet2 ONNX
+model, and clusters are re-computed every few seconds — so speaker tags are
+**revised retroactively** as more audio arrives. Cluster centroids are matched
+against a `roster.json` produced by `offline-asr enroll` to auto-suggest names.
+
+Additional server messages when diarization is active:
+
+1. **Speaker segment** (provisional, sent as speech is detected):
+   ```json
+   {
+     "type": "speaker_segment",
+     "session_id": "uuid",
+     "segment_id": 4,
+     "start_time": 7.3,
+     "end_time": 8.9,
+     "cluster": "S2",
+     "name": "mari",
+     "name_confidence": 0.84
+   }
+   ```
+   `start_time`/`end_time` are seconds relative to the start of the session's
+   audio. `name`/`name_confidence` are omitted when no roster speaker matches.
+
+2. **Speakers updated** (whenever re-clustering changes any tag or name; a
+   full snapshot — the client should replace its segment→speaker mapping):
+   ```json
+   {
+     "type": "speakers_updated",
+     "session_id": "uuid",
+     "revision": 3,
+     "segments": [ { "segment_id": 0, "cluster": "S1" }, ... ],
+     "clusters": [ { "cluster": "S1", "name": "mari", "name_confidence": 0.84 },
+                   { "cluster": "S2" } ]
+   }
+   ```
+   `revision` increases strictly; apply snapshots in order. A final update is
+   always sent during session finalization.
+
+`transcript` messages additionally carry `audio_time` (seconds of audio
+ingested when the result was emitted) so the UI can align transcript text with
+speaker segments.
+
+Setup:
+
+1. Export the embedding model (one-time, in offline-asr):
+   `python scripts/export_redimnet2_onnx.py -o <this repo>/models/speaker/redimnet2-b6-vb2-vox2-lm.onnx`
+   The script verifies torch↔ONNX equivalence (cosine > 0.999), so embeddings
+   and rosters are interchangeable between the two systems. The roster's
+   `model_version` must match `[diarization] model_version` exactly.
+2. Optionally enroll known speakers with `offline-asr enroll` and point
+   `[speaker_id] roster_path` at the resulting `roster.json`.
+3. Calibrate the clustering threshold on your own recordings if needed:
+   `cargo run --release --bin diarize_wav -- meeting.wav --sweep`
+   (measured on 16 kHz test data: same-speaker cosine distance ≈ 0.1–0.2,
+   cross-speaker ≈ 0.5; the default cut is 0.4).
+
 ## Model Setup
 
 **IMPORTANT:** ASR models are NOT included in this repository and must be downloaded separately.

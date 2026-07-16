@@ -10,6 +10,10 @@ pub mod tts;
 pub mod tts_websocket;
 pub mod parakeet_backend;
 pub mod online_punctuation;
+pub mod speaker_embedding;
+pub mod clustering;
+pub mod roster;
+pub mod diarization;
 
 pub use config::{Config, AsrConfig, TtsConfig, LanguageModel, VoiceModel, ModelType};
 pub use asr::AsrService;

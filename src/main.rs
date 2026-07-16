@@ -14,11 +14,13 @@ use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use rust_asr_server::{Config, asr};
+use rust_asr_server::diarization::DiarizationService;
 use rust_asr_server::websocket::handle_websocket;
 
 #[derive(Clone)]
 struct AppState {
     asr_service: asr::AsrService,
+    diar_service: Option<DiarizationService>,
 }
 
 #[tokio::main]
@@ -39,8 +41,12 @@ async fn main() -> anyhow::Result<()> {
     // Start background timeout monitor for pseudo-streaming sessions
     Arc::new(asr_service.clone()).start_timeout_monitor();
 
+    // Optional real-time speaker diarization ([diarization] enabled = true)
+    let diar_service = DiarizationService::new(&config.diarization, &config.speaker_id, &config.vad)?;
+
     let app_state = AppState {
         asr_service,
+        diar_service,
     };
 
     // Optional static API key. When ASR_API_KEY is set, every WebSocket handshake must present it
@@ -76,7 +82,9 @@ async fn asr_websocket_handler(
     ws: WebSocketUpgrade,
     axum::extract::State(app_state): axum::extract::State<AppState>,
 ) -> Response {
-    ws.on_upgrade(move |socket| handle_websocket(socket, app_state.asr_service))
+    ws.on_upgrade(move |socket| {
+        handle_websocket(socket, app_state.asr_service, app_state.diar_service)
+    })
 }
 
 /// Rejects a request unless it presents the configured key (when one is configured). Accepts either
