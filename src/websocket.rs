@@ -1,4 +1,5 @@
 use crate::asr::{AsrService, AsrResult, AudioChunk, bytes_to_f32_samples};
+use crate::diarization::{DiarizationEvent, DiarizationService};
 use axum::extract::ws::{Message, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,7 @@ pub enum ClientMessage {
         format: Option<String>,
         language: Option<String>,
         mode: Option<String>, // "streaming" or "offline"
+        diarize: Option<bool>, // opt-in real-time speaker diarization
     },
     #[serde(rename = "audio")]
     Audio {
@@ -51,6 +53,33 @@ pub enum ServerMessage {
         text: String,
         is_final: bool,
         confidence: Option<f32>,
+        /// Seconds of audio ingested into the session when this result was
+        /// emitted; lets the UI align transcripts with speaker segments.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        audio_time: Option<f32>,
+    },
+    /// A new speech segment with a provisional speaker tag. `cluster` tags
+    /// ("S1", "S2", ...) may be revised later by `speakers_updated`.
+    #[serde(rename = "speaker_segment")]
+    SpeakerSegment {
+        session_id: String,
+        segment_id: u64,
+        start_time: f32,
+        end_time: f32,
+        cluster: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name_confidence: Option<f32>,
+    },
+    /// Re-clustering changed speaker tags or suggested names: full snapshot
+    /// of every announced segment's tag and every cluster's suggested name.
+    #[serde(rename = "speakers_updated")]
+    SpeakersUpdated {
+        session_id: String,
+        revision: u64,
+        segments: Vec<SegmentLabelJson>,
+        clusters: Vec<ClusterInfoJson>,
     },
     #[serde(rename = "transcription_result")]
     TranscriptionResult {
@@ -72,12 +101,33 @@ pub enum ServerMessage {
     },
 }
 
-pub async fn handle_websocket(socket: WebSocket, asr_service: AsrService) {
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SegmentLabelJson {
+    pub segment_id: u64,
+    pub cluster: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ClusterInfoJson {
+    pub cluster: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name_confidence: Option<f32>,
+}
+
+pub async fn handle_websocket(
+    socket: WebSocket,
+    asr_service: AsrService,
+    diar_service: Option<DiarizationService>,
+) {
     let (mut sender, mut receiver) = socket.split();
     let mut session_id: Option<Uuid> = None;
     let mut result_receiver: Option<tokio::sync::mpsc::UnboundedReceiver<AsrResult>> = None;
+    let mut diar_receiver: Option<tokio::sync::mpsc::UnboundedReceiver<DiarizationEvent>> = None;
     let mut finalization_in_progress = false;  // Track if Stop/UtteranceEnd triggered finalization
     let mut client_closed = false;  // Track if client sent Close
+    let mut ingested_samples: u64 = 0;  // Total audio samples received, for transcript audio_time
 
     info!("New WebSocket connection established");
 
@@ -91,9 +141,12 @@ pub async fn handle_websocket(socket: WebSocket, asr_service: AsrService) {
                             &text,
                             &mut sender,
                             &asr_service,
+                            diar_service.as_ref(),
                             &mut session_id,
                             &mut result_receiver,
+                            &mut diar_receiver,
                             &mut finalization_in_progress,
+                            &mut ingested_samples,
                         ).await {
                             error!("Error handling text message: {}", e);
                             let _ = send_error_message(&mut sender, &format!("Error: {}", e)).await;
@@ -104,7 +157,9 @@ pub async fn handle_websocket(socket: WebSocket, asr_service: AsrService) {
                             if let Err(e) = handle_binary_message(
                                 &data,
                                 &asr_service,
+                                diar_active(&diar_service, &diar_receiver),
                                 sid,
+                                &mut ingested_samples,
                             ).await {
                                 error!("Error handling binary message: {}", e);
                                 let _ = send_error_message(&mut sender, &format!("Error processing audio: {}", e)).await;
@@ -163,7 +218,7 @@ pub async fn handle_websocket(socket: WebSocket, asr_service: AsrService) {
             } => {
                 match result {
                     Some(asr_result) => {
-                        if let Err(e) = send_transcript_message(&mut sender, &asr_result).await {
+                        if let Err(e) = send_transcript_message(&mut sender, &asr_result, ingested_samples).await {
                             error!("Failed to send transcript: {}", e);
                             // Don't break immediately on send error during finalization
                             // The error might be recoverable or we should still try to process
@@ -181,11 +236,47 @@ pub async fn handle_websocket(socket: WebSocket, asr_service: AsrService) {
                     }
                 }
             }
+
+            // Handle diarization events (speaker segments + retroactive updates)
+            event = async {
+                match &mut diar_receiver {
+                    Some(rx) => rx.recv().await,
+                    None => {
+                        tokio::time::sleep(Duration::from_secs(3600)).await;
+                        None
+                    }
+                }
+            }, if diar_receiver.is_some() => {
+                match event {
+                    Some(event) => {
+                        if let Some(sid) = session_id {
+                            if let Err(e) = send_diarization_event(&mut sender, sid, event).await {
+                                error!("Failed to send diarization event: {}", e);
+                                if !finalization_in_progress {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    None => {
+                        // Diarization worker finished; stop polling this channel.
+                        diar_receiver = None;
+                    }
+                }
+            }
         }
     }
 
     // Cleanup session if it exists
     if let Some(sid) = session_id {
+        // Kick off diarization finalization early so its worker flushes and
+        // re-clusters while ASR finalization drains below.
+        if diar_receiver.is_some() {
+            if let Some(ds) = &diar_service {
+                ds.finalize_session(sid);
+            }
+        }
+
         // Keep sending results while finalization processes remaining audio
         // This is critical for slow models (e.g., 1040ms) that continue processing
         // after the client has sent all audio and closed the connection
@@ -205,7 +296,7 @@ pub async fn handle_websocket(socket: WebSocket, asr_service: AsrService) {
                     result = rx.recv() => {
                         match result {
                             Some(asr_result) => {
-                                if let Err(e) = send_transcript_message(&mut sender, &asr_result).await {
+                                if let Err(e) = send_transcript_message(&mut sender, &asr_result, ingested_samples).await {
                                     error!("Failed to send final transcript: {}", e);
                                     break;
                                 }
@@ -232,7 +323,7 @@ pub async fn handle_websocket(socket: WebSocket, asr_service: AsrService) {
                         }
                         // Drain any remaining results in the channel
                         while let Ok(asr_result) = rx.try_recv() {
-                            let _ = send_transcript_message(&mut sender, &asr_result).await;
+                            let _ = send_transcript_message(&mut sender, &asr_result, ingested_samples).await;
                         }
                         break;
                     }
@@ -244,23 +335,105 @@ pub async fn handle_websocket(socket: WebSocket, asr_service: AsrService) {
                 error!("Error finalizing session {}: {}", sid, e);
             }
         }
+
+        // Drain remaining diarization events (final re-cluster + update);
+        // the channel closes once the worker finishes its finalization.
+        if let Some(mut rx) = diar_receiver.take() {
+            loop {
+                match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await {
+                    Ok(Some(event)) => {
+                        if send_diarization_event(&mut sender, sid, event).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        warn!("Timed out draining diarization events for session {}", sid);
+                        break;
+                    }
+                }
+            }
+        }
         info!("WebSocket connection closed, session {} finalized", sid);
     }
+}
+
+fn diar_active<'a>(
+    diar_service: &'a Option<DiarizationService>,
+    diar_receiver: &Option<tokio::sync::mpsc::UnboundedReceiver<DiarizationEvent>>,
+) -> Option<&'a DiarizationService> {
+    if diar_receiver.is_some() {
+        diar_service.as_ref()
+    } else {
+        None
+    }
+}
+
+async fn send_diarization_event(
+    sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
+    session_id: Uuid,
+    event: DiarizationEvent,
+) -> anyhow::Result<()> {
+    let msg = match event {
+        DiarizationEvent::Segment {
+            segment_id,
+            start_time,
+            end_time,
+            cluster,
+            name,
+            name_confidence,
+        } => ServerMessage::SpeakerSegment {
+            session_id: session_id.to_string(),
+            segment_id,
+            start_time,
+            end_time,
+            cluster,
+            name,
+            name_confidence,
+        },
+        DiarizationEvent::Update {
+            revision,
+            segments,
+            clusters,
+        } => ServerMessage::SpeakersUpdated {
+            session_id: session_id.to_string(),
+            revision,
+            segments: segments
+                .into_iter()
+                .map(|s| SegmentLabelJson {
+                    segment_id: s.segment_id,
+                    cluster: s.cluster,
+                })
+                .collect(),
+            clusters: clusters
+                .into_iter()
+                .map(|c| ClusterInfoJson {
+                    cluster: c.cluster,
+                    name: c.name,
+                    name_confidence: c.name_confidence,
+                })
+                .collect(),
+        },
+    };
+    send_message(sender, &msg).await
 }
 
 async fn handle_text_message(
     text: &str,
     sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     asr_service: &AsrService,
+    diar_service: Option<&DiarizationService>,
     session_id: &mut Option<Uuid>,
     result_receiver: &mut Option<tokio::sync::mpsc::UnboundedReceiver<AsrResult>>,
+    diar_receiver: &mut Option<tokio::sync::mpsc::UnboundedReceiver<DiarizationEvent>>,
     finalization_in_progress: &mut bool,
+    ingested_samples: &mut u64,
 ) -> anyhow::Result<()> {
     let client_msg: ClientMessage = serde_json::from_str(text)
         .map_err(|e| anyhow::anyhow!("Invalid JSON message: {}", e))?;
 
     match client_msg {
-        ClientMessage::Start { sample_rate: _, format: _, language, mode: _ } => {
+        ClientMessage::Start { sample_rate: _, format: _, language, mode: _, diarize } => {
             if session_id.is_some() {
                 warn!("Session already active, ignoring start request");
                 return Ok(());
@@ -277,6 +450,20 @@ async fn handle_text_message(
             let (sid, rx) = asr_service.create_session_with_language(selected_language).await?;
             *session_id = Some(sid);
             *result_receiver = Some(rx);
+
+            if diarize == Some(true) {
+                match diar_service {
+                    Some(ds) => {
+                        *diar_receiver = Some(ds.create_session(sid)?);
+                        info!("Diarization enabled for session {}", sid);
+                    }
+                    None => {
+                        return Err(anyhow::anyhow!(
+                            "Diarization requested but not enabled on this server"
+                        ));
+                    }
+                }
+            }
 
             let ready_msg = ServerMessage::Ready {
                 session_id: sid.to_string(),
@@ -302,6 +489,13 @@ async fn handle_text_message(
             let samples = bytes_to_f32_samples(&audio_bytes);
 
             if !samples.is_empty() {
+                *ingested_samples += samples.len() as u64;
+                if diar_receiver.is_some() {
+                    if let Some(ds) = diar_service {
+                        ds.process_audio(session_id.unwrap(), samples.clone());
+                    }
+                }
+
                 let audio_chunk = AudioChunk {
                     data: samples,
                     sample_rate: 16000, // Default sample rate, could be made configurable
@@ -370,6 +564,11 @@ async fn handle_text_message(
             if let Some(sid) = *session_id {
                 info!("Received utterance_end for session: {} - spawning finalization in background", sid);
                 *finalization_in_progress = true;  // Signal that we're finalizing
+                if diar_receiver.is_some() {
+                    if let Some(ds) = diar_service {
+                        ds.finalize_session(sid);
+                    }
+                }
                 // Spawn finalization in background so we can continue sending results
                 let asr_clone = asr_service.clone();
                 tokio::spawn(async move {
@@ -388,6 +587,11 @@ async fn handle_text_message(
             if let Some(sid) = *session_id {
                 info!("Received Stop for session: {} - spawning finalization in background", sid);
                 *finalization_in_progress = true;  // Signal that we're finalizing
+                if diar_receiver.is_some() {
+                    if let Some(ds) = diar_service {
+                        ds.finalize_session(sid);
+                    }
+                }
                 // Spawn finalization in background so we can continue sending results
                 // The main loop will keep processing results while finalization happens
                 let asr_clone = asr_service.clone();
@@ -415,11 +619,17 @@ async fn handle_text_message(
 async fn handle_binary_message(
     data: &[u8],
     asr_service: &AsrService,
+    diar_service: Option<&DiarizationService>,
     session_id: Uuid,
+    ingested_samples: &mut u64,
 ) -> anyhow::Result<()> {
     let samples = bytes_to_f32_samples(data);
 
     if !samples.is_empty() {
+        *ingested_samples += samples.len() as u64;
+        if let Some(ds) = diar_service {
+            ds.process_audio(session_id, samples.clone());
+        }
         let sample_count = samples.len();
         let audio_chunk = AudioChunk {
             data: samples,
@@ -445,12 +655,14 @@ async fn send_message(
 async fn send_transcript_message(
     sender: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     result: &AsrResult,
+    ingested_samples: u64,
 ) -> anyhow::Result<()> {
     let transcript_msg = ServerMessage::Transcript {
         session_id: result.session_id.to_string(),
         text: result.text.clone(),
         is_final: result.is_final,
         confidence: result.confidence,
+        audio_time: Some(ingested_samples as f32 / 16000.0),
     };
 
     send_message(sender, &transcript_msg).await

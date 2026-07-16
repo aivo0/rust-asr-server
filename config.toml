@@ -123,3 +123,26 @@ min_speech_duration = 0.2
 max_speech_duration = 20.0
 window_size = 512
 buffer_size_seconds = 30.0
+
+# Real-time speaker diarization (opt-in per session via {"type":"start","diarize":true}).
+# Model produced by offline-asr/scripts/export_redimnet2_onnx.py; the model_version
+# must match the roster's model_version exactly.
+[diarization]
+enabled = false
+model_path = "./models/speaker/redimnet2-b6-vb2-vox2-lm.onnx"
+model_version = "redimnet2-b6-vb2-vox2-lm"
+num_threads = 2
+vad_threshold = 0.5
+vad_min_silence_duration = 0.35
+vad_min_speech_duration = 0.25
+window_min_seconds = 1.0
+window_target_seconds = 3.0
+window_max_seconds = 5.0
+clustering_interval_seconds = 5.0
+clustering_distance_threshold = 0.4
+max_segments = 1000
+
+# Known-speaker identification against an offline-asr roster.json (optional).
+[speaker_id]
+# roster_path = "./models/speaker/roster.json"
+match_threshold = 0.6

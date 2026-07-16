@@ -86,6 +86,31 @@ impl SileroVad {
         }
     }
 
+    /// Like `pop_segment`, but also returns the segment's start offset in
+    /// samples relative to all audio fed into this VAD instance.
+    pub fn pop_segment_with_start(&mut self) -> Option<(usize, Vec<f32>)> {
+        if self.is_empty() {
+            return None;
+        }
+
+        unsafe {
+            let segment_ptr = sherpa_rs_sys::SherpaOnnxVoiceActivityDetectorFront(self.vad);
+            if segment_ptr.is_null() {
+                return None;
+            }
+
+            let raw_segment = segment_ptr.read();
+            let start = raw_segment.start as usize;
+            let samples: &[f32] = std::slice::from_raw_parts(raw_segment.samples, raw_segment.n as usize);
+            let result = samples.to_vec();
+
+            sherpa_rs_sys::SherpaOnnxDestroySpeechSegment(segment_ptr);
+            sherpa_rs_sys::SherpaOnnxVoiceActivityDetectorPop(self.vad);
+
+            Some((start, result))
+        }
+    }
+
     pub fn flush(&mut self) {
         unsafe {
             sherpa_rs_sys::SherpaOnnxVoiceActivityDetectorFlush(self.vad);

@@ -10,6 +10,10 @@ pub struct Config {
     pub audio: AudioConfig,
     pub processing: ProcessingConfig,
     pub vad: VadConfig,
+    #[serde(default)]
+    pub diarization: DiarizationConfig,
+    #[serde(default)]
+    pub speaker_id: SpeakerIdConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -125,6 +129,68 @@ pub struct VadConfig {
     pub max_speech_duration: f32,
     pub window_size: i32,
     pub buffer_size_seconds: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiarizationConfig {
+    pub enabled: bool,
+    pub model_path: PathBuf,
+    /// Must match the roster's model_version exactly; embeddings from
+    /// different models are not comparable.
+    pub model_version: String,
+    pub num_threads: usize,
+    pub vad_threshold: f32,
+    pub vad_min_silence_duration: f32,
+    pub vad_min_speech_duration: f32,
+    /// Speech shorter than this is carried over and merged with the next segment.
+    pub window_min_seconds: f32,
+    pub window_target_seconds: f32,
+    pub window_max_seconds: f32,
+    pub clustering_interval_seconds: f32,
+    /// Cosine-distance cut for agglomerative clustering (higher = fewer speakers).
+    pub clustering_distance_threshold: f32,
+    /// Embedding count cap per session; oldest same-cluster windows are merged beyond it.
+    pub max_segments: usize,
+}
+
+impl Default for DiarizationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            model_path: PathBuf::from("./models/speaker/redimnet2-b6-vb2-vox2-lm.onnx"),
+            model_version: "redimnet2-b6-vb2-vox2-lm".to_string(),
+            num_threads: 2,
+            vad_threshold: 0.5,
+            vad_min_silence_duration: 0.35,
+            vad_min_speech_duration: 0.25,
+            window_min_seconds: 1.0,
+            window_target_seconds: 3.0,
+            window_max_seconds: 5.0,
+            clustering_interval_seconds: 5.0,
+            // ReDimNet2 cosine distances: ~0.1-0.2 same speaker, ~0.5+ across
+            // speakers (measured on 16 kHz test clips); 0.4 splits that margin.
+            clustering_distance_threshold: 0.4,
+            max_segments: 1000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SpeakerIdConfig {
+    /// roster.json produced by offline-asr `enroll`; None disables name suggestions.
+    pub roster_path: Option<PathBuf>,
+    pub match_threshold: f32,
+}
+
+impl Default for SpeakerIdConfig {
+    fn default() -> Self {
+        Self {
+            roster_path: None,
+            match_threshold: 0.6,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -307,6 +373,8 @@ impl Default for Config {
                 window_size: 512,
                 buffer_size_seconds: 30.0,
             },
+            diarization: DiarizationConfig::default(),
+            speaker_id: SpeakerIdConfig::default(),
         }
     }
 }
