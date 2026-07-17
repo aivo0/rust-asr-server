@@ -57,6 +57,11 @@ pub enum ServerMessage {
         /// emitted; lets the UI align transcripts with speaker segments.
         #[serde(skip_serializing_if = "Option::is_none")]
         audio_time: Option<f32>,
+        /// Start time (seconds since stream start) of each whitespace-separated
+        /// word in `text`, from decoder token timestamps; lets the UI attribute
+        /// words to diarized speaker segments exactly.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        word_starts: Option<Vec<f32>>,
     },
     /// A new speech segment with a provisional speaker tag. `cluster` tags
     /// ("S1", "S2", ...) may be revised later by `speakers_updated`.
@@ -663,6 +668,7 @@ async fn send_transcript_message(
         is_final: result.is_final,
         confidence: result.confidence,
         audio_time: Some(ingested_samples as f32 / 16000.0),
+        word_starts: result.word_starts.clone(),
     };
 
     send_message(sender, &transcript_msg).await

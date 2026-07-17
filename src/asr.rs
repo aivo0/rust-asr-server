@@ -435,6 +435,10 @@ pub struct AsrResult {
     pub text: String,
     pub is_final: bool,
     pub confidence: Option<f32>,
+    /// Start time (seconds since stream start) of each whitespace-separated word in `text`,
+    /// derived from decoder token timestamps. Only populated on the online-streaming
+    /// (Transducer) path; None elsewhere or when timestamps are unavailable.
+    pub word_starts: Option<Vec<f32>>,
 }
 
 #[derive(Debug, Clone)]
@@ -1108,6 +1112,7 @@ impl AsrService {
                                         text: punctuated_text,
                                         is_final: false,
                                         confidence: None,
+                                        word_starts: None,
                                     };
                                     let _ = result_sender_clone.send(result);
                                 }
@@ -1270,6 +1275,7 @@ impl AsrService {
                                             text: cumulative_result,
                                             is_final: false,
                                             confidence: None,
+                                            word_starts: None,
                                         };
                                         let _ = result_sender.send(result);
                                     }
@@ -1322,6 +1328,7 @@ impl AsrService {
                                     text,
                                     is_final: false,
                                     confidence: None,
+                                    word_starts: None,
                                 };
                                 let _ = result_sender.send(result);
                             }
@@ -1366,6 +1373,7 @@ impl AsrService {
             last_emitted_word_count: usize,
             punctuation_enabled: bool,
             cumulative_emitted_text: String,  // Previous text emitted for punctuation context
+            word_starts: Vec<f32>,  // Per-word start times from decoder token timestamps
         }
 
         let processing_result = match recognizer_guard.as_ref() {
@@ -1391,6 +1399,7 @@ impl AsrService {
                                     last_emitted_word_count: 0,
                                     punctuation_enabled: false,
                                     cumulative_emitted_text: String::new(),
+                                    word_starts: Vec::new(),
                                 }
                             }
                             Some(SessionMode::OnlineStreaming { stream }) => {
@@ -1439,6 +1448,32 @@ impl AsrService {
                                             String::new()
                                         };
 
+                                        // Token-level timestamps (seconds since stream start; the
+                                        // stream is persistent, so these are absolute audio times).
+                                        // A new word starts at each '▁'-prefixed BPE piece.
+                                        let mut word_starts: Vec<f32> = Vec::new();
+                                        if !result.is_null()
+                                            && !(*result).tokens_arr.is_null()
+                                            && !(*result).timestamps.is_null()
+                                        {
+                                            let count = (*result).count as usize;
+                                            for i in 0..count {
+                                                let tok_ptr = *(*result).tokens_arr.add(i);
+                                                if tok_ptr.is_null() {
+                                                    continue;
+                                                }
+                                                let tok = std::ffi::CStr::from_ptr(tok_ptr).to_string_lossy();
+                                                // sherpa renders the BPE word-boundary marker '▁'
+                                                // as a leading space in tokens_arr.
+                                                if tok.starts_with(' ')
+                                                    || tok.starts_with('\u{2581}')
+                                                    || word_starts.is_empty()
+                                                {
+                                                    word_starts.push(*(*result).timestamps.add(i));
+                                                }
+                                            }
+                                        }
+
                                         if !result.is_null() {
                                             sherpa_rs_sys::SherpaOnnxDestroyOnlineRecognizerResult(result);
                                         }
@@ -1452,6 +1487,7 @@ impl AsrService {
                                             last_emitted_word_count,
                                             punctuation_enabled,
                                             cumulative_emitted_text,
+                                            word_starts,
                                         }
                                     } else {
                                         ProcessingResult {
@@ -1463,6 +1499,7 @@ impl AsrService {
                                             last_emitted_word_count: 0,
                                             punctuation_enabled: false,
                                             cumulative_emitted_text: String::new(),
+                                            word_starts: Vec::new(),
                                         }
                                     }
                                 }
@@ -1477,6 +1514,7 @@ impl AsrService {
                                     last_emitted_word_count: 0,
                                     punctuation_enabled: false,
                                     cumulative_emitted_text: String::new(),
+                                    word_starts: Vec::new(),
                                 }
                             }
                             None => {
@@ -1489,6 +1527,7 @@ impl AsrService {
                                     last_emitted_word_count: 0,
                                     punctuation_enabled: false,
                                     cumulative_emitted_text: String::new(),
+                                    word_starts: Vec::new(),
                                 }
                             }
                         }
@@ -1503,6 +1542,7 @@ impl AsrService {
                             last_emitted_word_count: 0,
                             punctuation_enabled: false,
                             cumulative_emitted_text: String::new(),
+                            word_starts: Vec::new(),
                         }
                     }
                 }
@@ -1518,6 +1558,7 @@ impl AsrService {
                     last_emitted_word_count: 0,
                     punctuation_enabled: false,
                     cumulative_emitted_text: String::new(),
+                    word_starts: Vec::new(),
                 }
             }
         };
@@ -1677,6 +1718,7 @@ impl AsrService {
                     text: text_to_emit,
                     is_final: false,
                     confidence: None,
+                    word_starts: if is_ctc_model || processing_result.word_starts.is_empty() { None } else { Some(processing_result.word_starts.clone()) },
                 };
 
                 if let Err(e) = result_sender.send(result) {
@@ -1762,6 +1804,7 @@ impl AsrService {
                                     text,
                                     is_final: false,  // Not final yet, [Session Ended] comes next
                                     confidence: None,
+                                    word_starts: None,
                                 };
                                 let _ = result_sender_clone.send(result);
                             }
@@ -1834,6 +1877,7 @@ impl AsrService {
                                     text: final_text,
                                     is_final: false,  // Not final yet, [Session Ended] comes next
                                     confidence: None,
+                                    word_starts: None,
                                 };
                                 let _ = result_sender.send(flush_result);
                             }
@@ -1845,6 +1889,7 @@ impl AsrService {
                                 text: deferred_punct,
                                 is_final: false,
                                 confidence: None,
+                                word_starts: None,
                             };
                             let _ = result_sender.send(flush_result);
                         }
@@ -1856,6 +1901,7 @@ impl AsrService {
                             text: deferred_punct,
                             is_final: false,
                             confidence: None,
+                            word_starts: None,
                         };
                         let _ = result_sender.send(flush_result);
                     }
@@ -1868,6 +1914,7 @@ impl AsrService {
                 text: "[Session Ended]".to_string(),
                 is_final: true,
                 confidence: None,
+                word_starts: None,
             };
 
             if let Err(e) = result_sender.send(final_result) {
@@ -2348,6 +2395,7 @@ impl AsrService {
                                                     text: final_text.clone(),
                                                     is_final: false,
                                                     confidence: None,
+                                                    word_starts: None,
                                                 };
                                                 let _ = session.result_sender.send(flush_result);
 
@@ -2437,6 +2485,7 @@ impl AsrService {
                             text: cumulative_result,
                             is_final: false,
                             confidence: None,
+                            word_starts: None,
                         };
                         let _ = result_sender.send(result);
                     }
