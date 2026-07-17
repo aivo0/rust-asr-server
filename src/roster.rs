@@ -6,7 +6,10 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::SystemTime;
+use tracing::{info, warn};
 
 use crate::clustering::dot;
 use crate::speaker_embedding::l2_normalize;
@@ -78,6 +81,64 @@ pub fn load_roster(path: &Path, expected_model_version: &str) -> Result<Roster> 
         dimension,
         speakers,
     })
+}
+
+/// Watches roster.json and reloads it when the file's mtime changes, so
+/// speakers enrolled through offline-asr's registry API are picked up by the
+/// next session without a server restart. offline-asr writes the roster with
+/// tmp+rename, so a reload never observes a torn file.
+pub struct RosterWatcher {
+    path: PathBuf,
+    expected_model_version: String,
+    cache: RwLock<(Option<SystemTime>, Arc<Roster>)>,
+}
+
+impl RosterWatcher {
+    /// Initial load is fail-fast, same as the previous startup behavior.
+    pub fn new(path: PathBuf, expected_model_version: &str) -> Result<Self> {
+        let roster = load_roster(&path, expected_model_version)?;
+        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        Ok(Self {
+            path,
+            expected_model_version: expected_model_version.to_string(),
+            cache: RwLock::new((mtime, Arc::new(roster))),
+        })
+    }
+
+    /// Current roster, reloading first if the file changed on disk. A failed
+    /// reload keeps the previous roster and leaves the cached mtime untouched
+    /// so the next call retries.
+    pub fn current(&self) -> Arc<Roster> {
+        let mtime = match std::fs::metadata(&self.path).and_then(|m| m.modified()) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                warn!("failed to stat roster {:?}: {e}; keeping previous roster", self.path);
+                return self.cache.read().unwrap().1.clone();
+            }
+        };
+
+        {
+            let cache = self.cache.read().unwrap();
+            if cache.0 == mtime {
+                return cache.1.clone();
+            }
+        }
+
+        let mut cache = self.cache.write().unwrap();
+        if cache.0 == mtime {
+            return cache.1.clone(); // another thread reloaded while we waited
+        }
+        match load_roster(&self.path, &self.expected_model_version) {
+            Ok(roster) => {
+                info!("Speaker roster reloaded: {} speakers from {:?}", roster.speakers.len(), self.path);
+                *cache = (mtime, Arc::new(roster));
+            }
+            Err(e) => {
+                warn!("roster reload failed, keeping previous roster: {e:#}");
+            }
+        }
+        cache.1.clone()
+    }
 }
 
 /// Greedy conflict-free matching of cluster centroids against the roster:
@@ -181,6 +242,65 @@ mod tests {
         let err = load_roster(&path, "redimnet2-b6-vb2-vox2-lm").unwrap_err();
         assert!(err.to_string().contains("model_version"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    fn write_roster(path: &Path, names: &[&str]) {
+        let speakers: Vec<String> = names
+            .iter()
+            .map(|n| format!(r#""{n}": {{"embedding": [1.0, 0.0]}}"#))
+            .collect();
+        std::fs::write(
+            path,
+            format!(r#"{{"model_version": "v1", "dimension": 2, "speakers": {{{}}}}}"#, speakers.join(",")),
+        )
+        .unwrap();
+    }
+
+    /// Filesystem mtime granularity can be coarser than test execution; force
+    /// a visibly newer mtime instead of sleeping.
+    fn bump_mtime(path: &Path) {
+        let later = SystemTime::now() + std::time::Duration::from_secs(2);
+        let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_times(std::fs::FileTimes::new().set_modified(later)).unwrap();
+    }
+
+    #[test]
+    fn watcher_reloads_on_mtime_change() {
+        let path = std::env::temp_dir().join("roster_watcher_reload_test.json");
+        write_roster(&path, &["a"]);
+        let watcher = RosterWatcher::new(path.clone(), "v1").unwrap();
+        assert_eq!(watcher.current().speakers.len(), 1);
+
+        write_roster(&path, &["a", "b"]);
+        bump_mtime(&path);
+        assert_eq!(watcher.current().speakers.len(), 2);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn watcher_keeps_old_roster_on_invalid_rewrite() {
+        let path = std::env::temp_dir().join("roster_watcher_invalid_test.json");
+        write_roster(&path, &["a"]);
+        let watcher = RosterWatcher::new(path.clone(), "v1").unwrap();
+
+        std::fs::write(&path, "{not json").unwrap();
+        bump_mtime(&path);
+        assert_eq!(watcher.current().speakers.len(), 1);
+
+        // Recovery: a valid rewrite is picked up on the next call.
+        write_roster(&path, &["a", "b"]);
+        bump_mtime(&path);
+        assert_eq!(watcher.current().speakers.len(), 2);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn watcher_survives_missing_file() {
+        let path = std::env::temp_dir().join("roster_watcher_missing_test.json");
+        write_roster(&path, &["a"]);
+        let watcher = RosterWatcher::new(path.clone(), "v1").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(watcher.current().speakers.len(), 1);
     }
 
     #[test]

@@ -20,7 +20,7 @@ use crate::clustering::{
     cluster, compact, nearest_centroid, relabel_stable, ClusterState, SegmentEmbedding,
 };
 use crate::config::{DiarizationConfig, SpeakerIdConfig, VadConfig};
-use crate::roster::{load_roster, match_speakers, Roster, SpeakerMatch};
+use crate::roster::{match_speakers, Roster, RosterWatcher, SpeakerMatch};
 use crate::speaker_embedding::SpeakerEmbeddingExtractor;
 
 const SAMPLE_RATE: usize = 16000;
@@ -68,7 +68,7 @@ pub struct DiarizationService {
     speaker_id_cfg: Arc<SpeakerIdConfig>,
     vad_model_path: String,
     extractor: Arc<Mutex<SpeakerEmbeddingExtractor>>,
-    roster: Option<Arc<Roster>>,
+    roster: Option<Arc<RosterWatcher>>,
     sessions: Arc<RwLock<HashMap<Uuid, mpsc::UnboundedSender<WorkerMsg>>>>,
 }
 
@@ -94,14 +94,14 @@ impl DiarizationService {
 
         let roster = match &speaker_id_cfg.roster_path {
             Some(path) => {
-                let roster = load_roster(path, &cfg.model_version)
+                let watcher = RosterWatcher::new(path.clone(), &cfg.model_version)
                     .context("failed to load speaker roster")?;
                 info!(
                     "Speaker roster loaded: {} speakers from {:?}",
-                    roster.speakers.len(),
+                    watcher.current().speakers.len(),
                     path
                 );
-                Some(Arc::new(roster))
+                Some(Arc::new(watcher))
             }
             None => {
                 info!("No speaker roster configured; diarization will not suggest names");
@@ -140,7 +140,7 @@ impl DiarizationService {
             cfg: self.cfg.clone(),
             match_threshold: self.speaker_id_cfg.match_threshold,
             extractor: self.extractor.clone(),
-            roster: self.roster.clone(),
+            roster: self.roster.as_ref().map(|w| w.current()),
             vad,
             events: event_tx,
             embeddings: Vec::new(),
